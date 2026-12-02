@@ -1,0 +1,31 @@
+{
+  "mcpServers": {
+    "mungil-engine-v7": {
+      "command": "npx",
+      "args": ["tsx", "server.ts"],
+      "env": {
+        "PORT": "3000",
+        "GEMINI_API_KEY": "${GEMINI_API_KEY}"
+      },
+      "capabilities": {
+        "restEndpoints": [
+          "GET http://localhost:3000/api/health",
+          "GET http://localhost:3000/api/auth/github/status",
+          "POST http://localhost:3000/api/ai/asset-blueprint",
+          "POST http://localhost:3000/api/github/inspect",
+          "POST http://localhost:3000/api/github/contents",
+          "POST http://localhost:3000/api/github/issues",
+          "POST http://localhost:3000/api/github/push"
+        ],
+        "inAppMcpTools": [
+          "mcp.explain_engine",
+          "mcp.guide_player",
+          "mcp.create_game_project",
+          "mcp.set_ai_mode",
+          "mcp.apply_connector",
+          "mcp.run_qolbu_audit"
+        ]
+      }
+    }
+  }
+}

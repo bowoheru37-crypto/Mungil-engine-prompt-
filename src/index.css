@@ -1,0 +1,115 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #f1f5f2;
+  --surface: #ffffff;
+  --surface-2: #e7ede8;
+  --border: #cfd8d1;
+  --text: #0f1713;
+  --muted: #526158;
+  --accent: #16a34a;
+  --accent-ink: #ffffff;
+  --accent-2: #2563eb;
+  --danger: #dc2626;
+  --gold: #d97706;
+  --canvas-bg: #0b1221;
+  --app-font-size: 14px;
+}
+
+html.dark {
+  --bg: #0b111c;
+  --surface: #111a29;
+  --surface-2: #182336;
+  --border: #273449;
+  --text: #f3f7f4;
+  --muted: #9aa9bc;
+  --accent: #3ddc78;
+  --accent-ink: #04130a;
+  --accent-2: #60a5fa;
+  --danger: #f87171;
+  --gold: #fbbf24;
+  --canvas-bg: #070c16;
+}
+
+html[data-contrast="high"] {
+  --border: #94a3b8;
+  --muted: #cbd5e1;
+}
+
+html[data-contrast="high"]:not(.dark) {
+  --border: #1e293b;
+  --muted: #1e293b;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: var(--app-font-size);
+}
+
+.font-mono-num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Game shell lock when generating/playing/title/paused/gameover */
+body[data-state="generating"],
+body[data-state="title"],
+body[data-state="playing"],
+body[data-state="paused"],
+body[data-state="victory"],
+body[data-state="gameover"] {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body[data-state="studio"],
+body[data-state="landing"] {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Accessible 44px minimum touch targets on interactive studio buttons */
+.touch-btn {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* Pixel crisp rendering for low-end / pixel-art mode */
+canvas.pixel-crisp {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Subtle reduce-motion support */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+html[data-reduce-motion="true"] *,
+html[data-reduce-motion="true"] *::before,
+html[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
