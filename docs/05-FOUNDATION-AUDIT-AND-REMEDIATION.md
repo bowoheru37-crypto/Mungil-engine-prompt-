@@ -41,8 +41,19 @@ This pass corrects a set of high-impact mismatches and adds an executable verifi
    - Proxy trust defaults to disabled; set `TRUST_PROXY_HOPS` only to the actual trusted proxy hop count.
    - `APP_URL` is documented as the canonical deployment origin.
 
-5. **Verification workflow**
-   - Added `npm test` to run the existing engine suite plus new seed and prompt-fidelity regression tests.
+5. **Binary, bytecode and simulation safety**
+   - Binary primitive readers/writers now reject truncated and out-of-range buffers.
+   - Bytecode compilation caps source size at 16 KiB and instruction count at 4,096; operands and jump targets are validated instead of silently wrapping.
+   - The VM caps execution at 4,096 steps and output at 64 log entries; invalid jumps/opcodes halt safely.
+   - Physics frame delta and movement axes reject non-finite values; SoA kinematics and particle pools use bounded finite time steps and reject invalid particle spawns.
+
+6. **Mobile loading and reporting**
+   - LandingPage, GameShell and StudioWorkspace are split into lazy-loaded chunks; forge and procedural generator modules load on demand.
+   - The initial JavaScript chunk fell from 659.89 kB / 195.19 kB gzip to 479.90 kB / 155.85 kB gzip (about 27% smaller minified and 20% smaller compressed).
+   - The optimization UI labels draw-call/triangle values as estimates and says performance is not measured until real device profiling exists.
+
+7. **Verification workflow**
+   - Added `npm test` to run the existing engine suite plus new seed, prompt-fidelity, binary and bytecode regression tests.
    - Added GitHub Actions validation for TypeScript, tests and production build.
    - The repository currently has no committed package lockfile. The workflow therefore uses `npm install`; this is an interim verification step, not a reproducible locked dependency install.
 
