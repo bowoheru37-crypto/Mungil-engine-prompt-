@@ -1,0 +1,48 @@
+name: MUNGIL workspace source backup
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Build tracked-source backup and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          BACKUP_NAME="MUNGIL_ENGINE_WEBSITE_PROMPT_GENERATOR_2026-12-03"
+          mkdir -p backup-stage
+          git archive --format=tar HEAD | tar -xf - -C backup-stage
+          {
+            echo "Project: MUNGIL Engine Website Prompt Generator"
+            echo "Repository: ${GITHUB_REPOSITORY}"
+            echo "Branch: ${GITHUB_REF_NAME}"
+            echo "Commit: ${GITHUB_SHA}"
+            echo "Created UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Scope: Git-tracked source and documentation at this exact commit."
+            echo "Excluded: .git metadata, untracked files, secrets, node_modules and generated build outputs."
+            echo "Boundary: This is the React/Vite repository snapshot, not a source merge of the separate ChatGPT Library RUN45 workspace."
+          } > backup-stage/BACKUP-MANIFEST.txt
+          (cd backup-stage && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          mkdir -p backup-output
+          (cd backup-stage && zip -qr "../backup-output/${BACKUP_NAME}.zip" .)
+          sha256sum "backup-output/${BACKUP_NAME}.zip" > "backup-output/${BACKUP_NAME}.zip.sha256"
+      - name: Upload workspace backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: MUNGIL_ENGINE_WEBSITE_PROMPT_GENERATOR_2026-12-03
+          path: |
+            backup-output/*.zip
+            backup-output/*.sha256
+          if-no-files-found: error
+          retention-days: 90

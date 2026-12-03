@@ -90,11 +90,19 @@ export function createXorshift32(
   };
 }
 
+function assertBinaryRange(bytes: Uint8Array, offset: number, size: number, operation: string): void {
+  if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(size) || size < 0 || offset > bytes.length - size) {
+    throw new RangeError(`${operation}: byte range [${offset}, ${offset + size}) exceeds buffer length ${bytes.length}.`);
+  }
+}
+
 export function readU16LE(b: Uint8Array, o: number): number {
+  assertBinaryRange(b, o, 2, 'readU16LE');
   return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8);
 }
 
 export function readI32LE(b: Uint8Array, o: number): number {
+  assertBinaryRange(b, o, 4, 'readI32LE');
   return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8) | ((b[o + 2] & 0xff) << 16) | ((b[o + 3] & 0xff) << 24);
 }
 
@@ -103,11 +111,13 @@ export function readU32LE(b: Uint8Array, o: number): number {
 }
 
 export function writeU16LE(b: Uint8Array, o: number, v: number): void {
+  assertBinaryRange(b, o, 2, 'writeU16LE');
   b[o] = v & 0xff;
   b[o + 1] = (v >>> 8) & 0xff;
 }
 
 export function writeI32LE(b: Uint8Array, o: number, v: number): void {
+  assertBinaryRange(b, o, 4, 'writeI32LE');
   b[o] = v & 0xff;
   b[o + 1] = (v >>> 8) & 0xff;
   b[o + 2] = (v >>> 16) & 0xff;
@@ -124,6 +134,7 @@ export function readF32LE(b: Uint8Array, o: number): number {
 }
 
 export function writeF32LE(b: Uint8Array, o: number, v: number): void {
+  assertBinaryRange(b, o, 4, 'writeF32LE');
   F32_SCRATCH_VIEW.setFloat32(0, v, true);
   writeU32LE(b, o, F32_SCRATCH_VIEW.getUint32(0, true));
 }
@@ -970,14 +981,35 @@ export function parseGamePromptIntentV2(
     else if (/chaos|chaotic|bullet|hell|horde/.test(low)) behaviorStyle = 'chaotic_swarm';
   }
 
+  // Resolve specific genres before broad terms. Camera and art-style words must not
+  // silently override an explicit gameplay genre.
   let genreId = 'platformer';
-  if (/iso|rpg|quest|dungeon/.test(low)) genreId = 'rpg';
-  else if (/bullet|space|shooter|danmaku/.test(low)) genreId = 'bullet_hell';
-  else if (/race|kart|turbo|speed/.test(low)) genreId = 'racing';
-  else if (/rhythm|beatmap|music\s*game|karaoke|dance/.test(low)) genreId = 'rhythm';
-  else if (/brawl|fight|duel/.test(low)) genreId = 'fighter';
-  else if (/defen|tower/.test(low)) genreId = 'tower_defense';
-  else if (/ai|coop|arena/.test(low)) genreId = 'ai_arena';
+  if (/bullet[- ]?hell|danmaku|bullet curtain|hujan peluru|neraka peluru/.test(low)) genreId = 'bullet_hell';
+  else if (/visual novel|novel visual|branching stor(y|ies)|interactive fiction|dialogue choices|cerita interaktif|pilihan dialog/.test(low)) genreId = 'visual_novel';
+  else if (/tower[- ]?defen[cs]e|turret defen[cs]e|defend the (base|lantern|village)|tower wave|pertahanan menara|menara pertahanan/.test(low)) genreId = 'tower_defense';
+  else if (/metroidvania|ability[- ]?gated|backtracking adventure/.test(low)) genreId = 'metroidvania';
+  else if (/roguelike|rogue-like|run-based dungeon|procedural dungeon/.test(low)) genreId = 'roguelike';
+  else if (/survival|survive|night patrol|resource scarcity|bertahan hidup/.test(low)) genreId = 'survival';
+  else if (/racing|race|kart|turbo|drift|driving|vehicle|highway|race track|balap(?:an)?|mobil balap|balap mobil|mengemudi/.test(low)) genreId = 'racing';
+  else if (/rhythm|beatmap|music\\s*game|karaoke|dance game|ritme|irama|permainan musik|game musik|ketukan/.test(low)) genreId = 'rhythm';
+  else if (/fighter|fighting|brawl|duel|martial arts|combo fighter|pertarungan|berkelahi|tarung/.test(low)) genreId = 'fighter';
+  else if (/puzzle|logic game|block maze|brain teaser|switch puzzle|teka[- ]?teki|logika|labirin/.test(low)) genreId = 'puzzle';
+  else if (/idle|incremental|clicker|coin collector|afk game|klik otomatis|inkremental|klik idle/.test(low)) genreId = 'idle';
+  else if (/space shooter|shooter|shooting game|blaster|penembak|tembak|senjata/.test(low)) genreId = 'shooter';
+  else if (/ai arena|arena co[- ]?op|co[- ]?op arena|ai companion arena|autoplay arena|arena ai|arena bersama ai/.test(low)) genreId = 'ai_arena';
+  else if (/action rpg|\\brpg\\b|role[- ]playing|quest|dungeon|permainan peran/.test(low)) genreId = 'rpg';
+
+  const explicitPlatformer = /platformer|platform game|side[- ]?scroll|jump[- ]?and[- ]?run|permainan platform/.test(low);
+  const inferredPlatformer = /jump|platform|side[- ]?scroll|melompat|lompatan|lompat/.test(low);
+  const genreResolution: NonNullable<GameSpecV2['genreResolution']> =
+    genreId !== 'platformer' || explicitPlatformer
+      ? 'explicit'
+      : inferredPlatformer
+        ? 'inferred'
+        : 'fallback';
+  const genreWarnings = genreResolution === 'fallback'
+    ? ['No supported genre was recognized. Platformer is only a fallback; clarify the intended genre before treating this blueprint as prompt-faithful.']
+    : [];
 
   const mood: GameSpecV2['mood'] = /dark|cursed|obsidian|boss|horror/.test(low)
     ? 'tense'
@@ -1006,6 +1038,8 @@ export function parseGamePromptIntentV2(
     title: title || 'Mungil Adventure',
     heroName,
     genreId,
+    genreResolution,
+    warnings: genreWarnings,
     mood,
     bpm,
     weather,

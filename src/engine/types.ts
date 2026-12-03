@@ -1168,6 +1168,8 @@ export interface GameSpecV2 {
   title: string;
   heroName: string;
   genreId: string;
+  genreResolution?: 'explicit' | 'inferred' | 'fallback';
+  warnings?: string[];
   mood: 'heroic' | 'tense' | 'mystic' | 'kinetic' | 'tranquil';
   bpm: number;
   weather: WeatherKind;
@@ -1281,10 +1283,15 @@ export interface AutoOptimizationReport {
   withinItelA70Budget: boolean;
   optimizationScore: number;
   passesApplied: string[];
+  measurementStatus?: 'not_measured' | 'estimated' | 'measured';
+  metricsAreEstimates?: boolean;
+  staticHotPathAudit?: boolean;
+  notes?: string[];
 }
 
 export interface GeneratedGddPlan {
   seed: number;
+  warnings?: string[];
   title: string;
   synopsis: string;
   coreLoop: string;

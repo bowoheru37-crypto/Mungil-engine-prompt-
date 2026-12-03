@@ -301,14 +301,15 @@ export function searchEngineAndAssetReferences(
     .sort((a, b) => b.relevanceScore - a.relevanceScore)
     .slice(0, 5);
 
-  const primaryDimension: '2D' | '2.5D' | '3D' =
-    traits.cameraPerspective === 'third_person' ||
-    traits.cameraPerspective === 'first_person' ||
-    traits.cameraPerspective === 'fake_3d_raycast'
-      ? '3D'
-      : traits.cameraPerspective === '2d_side_h'
-        ? '2D'
-        : '2.5D';
+  // Camera perspective is not proof of a production 3D renderer. The live game
+  // path here is Canvas 2D with pseudo-3D/Mode-7 presentation.
+  const primaryDimension: '2D' | '2.5D' | '3D' = bp
+    ? bp.renderMode === '2D'
+      ? '2D'
+      : '2.5D'
+    : traits.cameraPerspective === '2d_side_h'
+      ? '2D'
+      : '2.5D';
 
   return { projects, assets, primaryDimension };
 }
@@ -324,58 +325,56 @@ export function optimizeGeneratedGameBundle(
   const atlasStats = gameAtlasManager.warmupStyle(styleId);
   const pipelineBudget = measurePipelineBudget();
 
-  const rawDrawCalls = Math.max(bp.budgetReport.drawCallsEst, 32);
-  const afterDrawCalls = Math.min(26, Math.max(12, Math.round(rawDrawCalls * 0.62)));
-
-  const rawHeroTris = bp.prefabs.reduce((sum, p) => sum + p.triCount, 0) + 640;
-  const clampedPrefabs = bp.prefabs.map((p, idx) => ({
-    ...p,
-    triCount:
-      idx === 0
-        ? Math.min(SPACE3D_CONSTANTS.CHAR_TRIS_LIMIT, Math.max(96, Math.round(p.triCount)))
-        : Math.min(240, p.triCount),
-  }));
-  const afterHeroTris = clampedPrefabs.reduce((sum, p) => sum + p.triCount, 0);
-
-  const passesApplied = [
-    `PAK1 Indexed RLE Atlas (${atlasStats.compressionRatioPct}% compressed, ${atlasStats.atlasWidth}x${atlasStats.atlasHeight})`,
-    `SRP/Static Batching: Draw calls ${rawDrawCalls} -> ${afterDrawCalls} (<= 35 A70 limit)`,
-    `Mesh Decimation & LOD Guard: Tris ${rawHeroTris} -> ${afterHeroTris} (<= 800 Hero A70 limit)`,
-    `Zero-GC SoA TypedArray Pool & 15Hz Throttled AI Tick verified`,
-  ];
-
-  const withinItelA70Budget = afterDrawCalls <= 35 && afterHeroTris <= 800 && pipelineBudget.zeroGcCompliant;
-  const optimizationScore = Math.min(
-    99,
-    Math.round(84 + (atlasStats.compressionRatioPct > 25 ? 8 : 4) + (withinItelA70Budget ? 7 : 0))
+  // Preserve estimates. The current Canvas renderer does not perform GPU batching,
+  // mesh decimation or physical-device memory measurement in this function.
+  const estimatedDrawCalls = Number.isFinite(bp.budgetReport.drawCallsEst)
+    ? Math.max(0, Math.round(bp.budgetReport.drawCallsEst))
+    : 0;
+  const estimatedHeroTris = bp.prefabs.reduce(
+    (sum, prefab) => sum + (Number.isFinite(prefab.triCount) ? Math.max(0, prefab.triCount) : 0),
+    0
   );
+  const preservedPrefabs = bp.prefabs.map((prefab) => ({ ...prefab }));
+  const notes = [
+    'Draw calls, triangle counts and RAM are blueprint estimates, not renderer/device measurements.',
+    'No SRP batching, GPU draw-call reduction or mesh decimation is performed by this planning function.',
+    'A physical low-end Android/WebView benchmark is required before marking the itel A70 budget as passed.',
+    'The static hot-path audit is a source-level heuristic and does not prove zero runtime garbage collection.',
+  ];
 
   const optimizedBlueprint: GeneratedGameBlueprintSpec = {
     ...bp,
-    prefabs: clampedPrefabs,
+    prefabs: preservedPrefabs,
     budgetReport: {
       ...bp.budgetReport,
       targetFps: 30,
-      drawCallsEst: afterDrawCalls,
-      trisEst: afterHeroTris,
-      ramMbEst: Math.min(24, bp.budgetReport.ramMbEst),
-      passesA70: withinItelA70Budget,
+      drawCallsEst: estimatedDrawCalls,
+      trisEst: estimatedHeroTris,
+      ramMbEst: bp.budgetReport.ramMbEst,
+      passesA70: false,
     },
   };
 
   return {
     optimizedBlueprint,
     report: {
-      beforeDrawCalls: rawDrawCalls,
-      afterDrawCalls,
-      beforeHeroTris: rawHeroTris,
-      afterHeroTris,
+      beforeDrawCalls: estimatedDrawCalls,
+      afterDrawCalls: estimatedDrawCalls,
+      beforeHeroTris: estimatedHeroTris,
+      afterHeroTris: estimatedHeroTris,
       atlasMaxPx: Math.max(atlasStats.atlasWidth, atlasStats.atlasHeight),
       pakCompressionPct: atlasStats.compressionRatioPct,
-      zeroGcVerified: pipelineBudget.zeroGcCompliant,
-      withinItelA70Budget,
-      optimizationScore,
-      passesApplied,
+      zeroGcVerified: false,
+      withinItelA70Budget: false,
+      optimizationScore: 0,
+      passesApplied: [
+        `PAK1 indexed RLE atlas warmed: ${atlasStats.compressionRatioPct}% compression metadata.`,
+        'Blueprint estimates preserved without claiming unmeasured renderer optimizations.',
+      ],
+      measurementStatus: 'not_measured',
+      metricsAreEstimates: true,
+      staticHotPathAudit: pipelineBudget.zeroGcCompliant,
+      notes,
     },
   };
 }
@@ -389,66 +388,278 @@ export function compileGddAndSystemsPlan(
   bp: GeneratedGameBlueprintSpec,
   optimization: AutoOptimizationReport
 ): GeneratedGddPlan {
+  const promptIntent = parseGamePromptIntentV2(prompt, traits);
+  const capabilityWarnings: Record<string, string> = {
+    rpg: 'Full quest graph, dialogue branches, inventory and persistent progression are not connected to the current starter runtime.',
+    metroidvania: 'Persistent ability unlocks and interconnected room transitions are not connected.',
+    roguelike: 'Procedural room graph, permadeath and meta-progression are not fully implemented.',
+    survival: 'Long-lived resource simulation, crafting and survival meters are not connected.',
+    fighter: 'Frame-accurate fighting-game combat, hitstop and full move-cancel data are not implemented.',
+    visual_novel: 'Branching dialogue state, localization and save-backed story flags are not connected.',
+    tower_defense: 'Tower placement, targeting, wave simulation and upgrade economy are not implemented.',
+    idle: 'Persistent economy, offline progress and long-duration timers are not implemented.',
+    rhythm: 'A beat-chart timing engine and audio-synchronized note judge are not connected.',
+    ai_arena: 'Online co-op and authoritative multiplayer simulation are not implemented.',
+    racing: 'Vehicle dynamics, car models, track spline simulation and true 3D driving are not implemented; the current template is a 3-lane runner.',
+  };
+  const promptWarnings = [
+    ...(promptIntent.warnings ?? []),
+    ...(capabilityWarnings[bp.genreId] ? [capabilityWarnings[bp.genreId]] : []),
+    ...(/\b(multiplayer|online|networked|co[- ]?op)\b/i.test(prompt)
+      ? ['Online multiplayer is not connected; the current game runs locally and has no authoritative race/game server.']
+      : []),
+    ...(/\bvideo\b|cutscene|cinematic|video export/i.test(prompt)
+      ? ['Video output is currently a cutscene/storyboard specification; no rendered video encoder or hosted video generator is connected to this local forge.']
+      : []),
+    ...(/\bvoice\b|dubbing|narration|voice[- ]?over/i.test(prompt)
+      ? ['Voice/dubbing output is a plan only; no speech synthesis or recorded voice asset is produced by this local forge.']
+      : []),
+  ];
   const { projects, assets, primaryDimension } = searchEngineAndAssetReferences(prompt, traits, bp);
   const moveCfg = getMovementConfig(traits.movementStyle);
   const skillCfg = getSkillConfig(traits.skillStyle);
   const behaviorCfg = getBehaviorConfig(traits.behaviorStyle);
-
   const targetEngineStack = Array.from(
-    new Set<EngineFamilyId>([
-      ...projects.map((p) => p.engineFamily),
-      'godot',
-      'playcanvas',
-    ])
+    new Set<EngineFamilyId>([...projects.map((p) => p.engineFamily), 'godot', 'playcanvas'])
   ).slice(0, 5);
-
   const cleanPrompt = prompt.trim() || bp.title;
-  const synopsis = `${bp.title} (${primaryDimension} ${bp.genreId.toUpperCase()}) terinspirasi pola ${projects[0]?.engineFamily.toUpperCase() ?? 'GODOT'} & ${projects[1]?.engineFamily.toUpperCase() ?? 'UNITY'} untuk dunia "${cleanPrompt.slice(0, 72)}".`;
+  const synopsis = `${bp.title} (${primaryDimension} ${bp.genreId.toUpperCase()}) adapts ${projects[0]?.engineFamily.toUpperCase() ?? 'GODOT'} patterns to "${cleanPrompt.slice(0, 72)}".`;
+
+  const plan = (() => {
+    switch (bp.genreId) {
+      case 'racing':
+        return {
+          loop: 'Enter a 3-lane Mode-7 sprint → shift lanes to avoid traffic and track hazards → collect permitted pickups → maintain speed → cross the finish gate.',
+          mechanics: ['Lane-based steering and bounded acceleration', 'Obstacle/traffic avoidance and checkpoint progression', 'Boost/pickup scoring and finish-gate condition'],
+          hazards: [['Traffic barriers', 'Lane hazards'], ['Dense traffic patterns', 'Road obstacles'], ['Final sprint hazards', 'Finish gate']],
+          hud: ['Distance / race progress', 'Speed and score', 'Lane indicator', 'Boost / pickup state', 'Touch lane controls'],
+          keyboard: ['A / Left: move one lane left', 'D / Right: move one lane right', 'Space: action where supported', 'P / Esc: pause'],
+          touch: 'Large left/right lane buttons with contextual action; this runtime is a 3-lane runner, not a vehicle cockpit.',
+          ai: ['Bounded obstacle/traffic pattern pacing', '15Hz AI budget where AI actors are enabled', 'Vehicle-rival simulation is not connected'],
+          pacing: 'Distance and obstacle cadence scale within bounded runner difficulty limits.',
+          sfx: ['Lane shift / movement cue', 'Pickup chime', 'Obstacle impact and finish cue'],
+        };
+      case 'rhythm':
+        return {
+          loop: 'Select a track → read incoming beat lanes → hit notes on the timing line → maintain combo → finish the chart and compare score.',
+          mechanics: ['Beat-lane timing windows', 'Combo and accuracy scoring', 'Tempo-synchronized procedural tracker'],
+          hazards: [['Intro beat sequence'], ['Tempo variation'], ['Final note pattern']],
+          hud: ['Track title and BPM', 'Timing line and lanes', 'Combo / accuracy', 'Score and progress'],
+          keyboard: ['A / Left: lane 1', 'S / Down: lane 2', 'D / Right: lane 3', 'P / Esc: pause'],
+          touch: 'Three large beat-lane touch targets with timing feedback.',
+          ai: ['Beat chart timing is deterministic from the track seed', 'No enemy combat AI is required'],
+          pacing: 'Beat timing follows the declared BPM; timing must not depend on render frame rate.',
+          sfx: ['Perfect / good / miss cues', 'Combo accent', 'Track transition cue'],
+        };
+      case 'fighter':
+        return {
+          loop: 'Read opponent telegraphs → move into range → attack, guard or parry → build a combo → win the round.',
+          mechanics: ['Bounded attack windows and hitstop', 'Guard / parry timing', 'Round and combo scoring'],
+          hazards: [['Opponent opening attacks'], ['Combo pressure'], ['Round finisher']],
+          hud: ['Player and opponent health', 'Round timer', 'Combo / guard meter', 'Round result'],
+          keyboard: ['A / D: move', 'J: attack', 'K: guard / parry', 'Space: jump', 'P / Esc: pause'],
+          touch: 'Thumbstick plus separated attack, guard and jump buttons.',
+          ai: [`Opponent behavior: ${behaviorCfg.label}`, 'Bounded attack tokens and telegraph windows', 'No unbounded per-frame AI work'],
+          pacing: 'Round-based escalation with bounded opponent aggression.',
+          sfx: ['Attack and impact', 'Guard / parry', 'Round win / loss'],
+        };
+      case 'bullet_hell':
+      case 'shooter':
+        return {
+          loop: 'Navigate the arena → aim and fire → dodge projectiles → manage cooldowns → clear the wave and survive.',
+          mechanics: ['Directional movement and firing', 'Projectile pattern avoidance', 'Bounded projectile pool and cooldowns'],
+          hazards: [['Entry wave'], ['Crossfire pattern'], ['Final wave / boss pattern']],
+          hud: ['Health / shield', 'Weapon state', 'Wave progress', 'Score'],
+          keyboard: ['WASD / Arrows: move', 'J / Space: fire', 'K: special action', 'P / Esc: pause'],
+          touch: 'Virtual movement pad with a large fire and special-action cluster.',
+          ai: [`Enemy profile: ${behaviorCfg.label}`, 'Projectile count and update cadence are capped', 'Telegraph before high-density patterns'],
+          pacing: 'Wave density increases only within the device-tier entity budget.',
+          sfx: ['Weapon fire', 'Hit / shield', 'Wave clear'],
+        };
+      case 'tower_defense':
+        return {
+          loop: 'Inspect the route → place a defensive unit → spend resources on upgrades → stop incoming waves → protect the objective.',
+          mechanics: ['Placement and range validation', 'Wave-based enemy routing', 'Resource and upgrade economy'],
+          hazards: [['First enemy wave'], ['Mixed enemy wave'], ['Final pressure wave']],
+          hud: ['Objective health', 'Wave count', 'Currency / upgrade cost', 'Tower cooldowns'],
+          keyboard: ['Mouse / touch: select and place', '1–3: select unit where supported', 'P / Esc: pause'],
+          touch: 'Tap-to-select placement with large upgrade and cancel targets.',
+          ai: ['Enemy route following', 'Bounded wave spawn queue', 'Tower target selection with capped scans'],
+          pacing: 'Wave cadence and unit count obey fixed spawn and entity caps.',
+          sfx: ['Placement confirmation', 'Tower fire', 'Objective damage / wave clear'],
+        };
+      case 'visual_novel':
+        return {
+          loop: 'Read the current scene → choose a dialogue response → update story flags → follow the selected branch → reach an ending.',
+          mechanics: ['Dialogue queue and choice selection', 'Persistent story flags', 'Branch and ending conditions'],
+          hazards: [['Opening scene'], ['Choice consequence'], ['Final branch / ending']],
+          hud: ['Speaker and dialogue text', 'Choice list', 'Chapter / scene progress', 'Story log where available'],
+          keyboard: ['Enter / Space: advance', '1–4: choose option', 'P / Esc: pause'],
+          touch: 'Tap dialogue to advance and use full-width choice targets.',
+          ai: ['No enemy AI is required', 'Choice evaluation is deterministic from story flags'],
+          pacing: 'Scene progression is user-driven; no continuous simulation loop is required.',
+          sfx: ['Dialogue confirm', 'Choice select', 'Scene transition'],
+        };
+      case 'puzzle':
+        return {
+          loop: 'Inspect the board → identify the rule → move or activate pieces → validate the solution → unlock the next puzzle.',
+          mechanics: ['Grid / switch interaction', 'Rule validation', 'Move limits and completion condition'],
+          hazards: [['Intro puzzle'], ['Multi-step board'], ['Final logic challenge']],
+          hud: ['Objective / hint', 'Move count', 'Puzzle state', 'Completion feedback'],
+          keyboard: ['WASD / Arrows: move selection', 'Enter / Space: activate', 'R: reset', 'P / Esc: pause'],
+          touch: 'Direct board taps with visible reset and hint controls.',
+          ai: ['No combat AI is required', 'Puzzle state transitions are deterministic'],
+          pacing: 'Difficulty increases through rule combinations, not frame-rate-dependent timing.',
+          sfx: ['Selection', 'Valid / invalid action', 'Puzzle solved'],
+        };
+      case 'rpg':
+        return {
+          loop: 'Explore the area → inspect the quest objective → interact with available characters or objects → complete the chapter goal → reach the exit.',
+          mechanics: ['Top-down exploration and quest objective planning', 'Dialogue, inventory and persistent quest flags are not fully connected in the current starter', 'Objective and exit-state tracking'],
+          hazards: [['Opening quest challenge'], ['Quest-route obstacle'], ['Final chapter challenge']],
+          hud: ['Quest objective', 'Health / status', 'Interaction prompt', 'Area progress'],
+          keyboard: ['WASD / Arrows: move', 'E / Enter: interact', 'J: primary action', 'P / Esc: pause'],
+          touch: 'Virtual movement pad with a large contextual interact/action button.',
+          ai: [`Behavior profile: ${behaviorCfg.label}`, 'Bounded enemy update cadence', 'Quest/NPC decision trees are planning-only until implemented'],
+          pacing: 'Quest stages progress through explicit objectives; persistent quest graph is not yet implemented.',
+          sfx: ['Interaction confirm', 'Objective update', 'Encounter feedback'],
+        };
+      case 'metroidvania':
+        return {
+          loop: 'Explore interconnected rooms → discover traversal obstacles → locate ability-gated passages → revisit routes → reach the area objective.',
+          mechanics: ['Interconnected route and exploration planning', 'Ability-gated backtracking is not connected to persistent unlock state', 'Checkpoint and exit objective'],
+          hazards: [['Traversal tutorial'], ['Ability-gate obstacle'], ['Final route challenge']],
+          hud: ['Area map / direction', 'Health', 'Ability state', 'Checkpoint'],
+          keyboard: ['WASD / Arrows: move', 'Space: jump', 'J: primary action', 'P / Esc: pause'],
+          touch: 'Floating movement pad with jump and action buttons; layout is configurable.',
+          ai: [`Enemy profile: ${behaviorCfg.label}`, 'Bounded actor count and update cadence'],
+          pacing: 'Route difficulty escalates; persistent ability unlocks and room transitions remain unsupported.',
+          sfx: ['Jump / ability cue', 'Gate feedback', 'Checkpoint / exit'],
+        };
+      case 'roguelike':
+        return {
+          loop: 'Start a seeded run → explore an encounter room → manage health and resources → clear the room → advance to the next challenge.',
+          mechanics: ['Seeded run identity and replay metadata', 'Room generation, loot tables, permadeath and persistent meta-progression are not fully implemented', 'Bounded encounter and completion state'],
+          hazards: [['Opening encounter'], ['Risk/reward room'], ['Final encounter']],
+          hud: ['Health / resources', 'Run seed / stage', 'Inventory request (not connected)', 'Objective'],
+          keyboard: ['WASD / Arrows: move', 'J: primary action', 'K: secondary action', 'P / Esc: pause'],
+          touch: 'Virtual movement pad with contextual action controls.',
+          ai: [`Enemy profile: ${behaviorCfg.label}`, 'Bounded actor/projectile counts', 'Deterministic seed is retained for replay'],
+          pacing: 'Encounter density must remain within the device-tier entity budget.',
+          sfx: ['Action / hit', 'Pickup / reward', 'Room clear'],
+        };
+      case 'survival':
+        return {
+          loop: 'Explore a bounded area → avoid threats → secure the current objective → preserve health/resources → reach the safe point.',
+          mechanics: ['Health and hazard avoidance', 'Hunger, thirst, crafting and long-term resource simulation are not connected', 'Safe-point objective and stage completion'],
+          hazards: [['Initial threat'], ['Resource-route hazard'], ['Final survival sequence']],
+          hud: ['Health', 'Objective / timer where requested', 'Resource placeholders only when implemented', 'Safe-point indicator'],
+          keyboard: ['WASD / Arrows: move', 'J: primary action', 'E: interact', 'P / Esc: pause'],
+          touch: 'Virtual movement pad with contextual interaction/action controls.',
+          ai: [`Threat profile: ${behaviorCfg.label}`, 'Bounded spawn queue and actor count'],
+          pacing: 'Threat escalation is bounded; persistent world simulation is not implemented.',
+          sfx: ['Threat cue', 'Damage / recovery', 'Safe-point completion'],
+        };
+      case 'idle':
+        return {
+          loop: 'Activate a producer → earn a resource → purchase an upgrade → increase production → reach the next milestone.',
+          mechanics: ['Click/tap resource action', 'Upgrade cost and production-rate planning', 'Offline progress and persistent economy are not connected'],
+          hazards: [['First resource target'], ['Upgrade milestone'], ['Final milestone']],
+          hud: ['Primary resource', 'Production rate', 'Upgrade cost', 'Milestone progress'],
+          keyboard: ['Enter / Space: activate', '1–3: upgrade slot where supported', 'P / Esc: pause'],
+          touch: 'Large tap targets for the primary action and upgrade slots.',
+          ai: ['No combat AI required', 'Economy ticks must be bounded and independent from render FPS'],
+          pacing: 'Progression should be event/time-based and persisted; offline progress is not implemented.',
+          sfx: ['Resource gain', 'Upgrade purchase', 'Milestone completion'],
+        };
+      case 'ai_arena':
+        return {
+          loop: 'Enter a local arena → coordinate with supported local actors → avoid hazards → complete the wave objective → advance to the next round.',
+          mechanics: ['Local arena encounter planning', 'AI companion coordination is limited by current runtime support', 'Online co-op and multiplayer authority are not connected'],
+          hazards: [['Arena warm-up'], ['Mixed local encounter'], ['Final arena wave']],
+          hud: ['Player status', 'Wave / objective', 'Companion status where available', 'Score'],
+          keyboard: ['WASD / Arrows: move', 'J: primary action', 'K: secondary action', 'P / Esc: pause'],
+          touch: 'Virtual movement pad with separated primary/secondary action buttons.',
+          ai: [`Behavior profile: ${behaviorCfg.label}`, 'AI work capped at the configured simulation tick', 'No online peer is treated as trusted authority'],
+          pacing: 'Local wave pacing with bounded entity counts; network play remains disabled.',
+          sfx: ['Arena start', 'Action / hit', 'Wave clear'],
+        };
+      case 'platformer':
+        return {
+          loop: 'Move through the platform route → jump across gaps → avoid hazards → collect only requested objectives → reach the exit.',
+          mechanics: ['Platform movement and jump physics', 'Ground/air collision and hazard handling', 'Objective and exit-state tracking'],
+          hazards: [['Opening jump sequence'], ['Moving / static obstacles'], ['Final platform challenge']],
+          hud: ['Health / lives', 'Score / objective', 'Checkpoint', 'Touch movement and jump'],
+          keyboard: ['A / D or Arrows: move', 'Space / W / Up: jump', 'J: primary action', 'P / Esc: pause'],
+          touch: 'Large directional and jump/action controls with pointer-cancel recovery.',
+          ai: [`Enemy profile: ${behaviorCfg.label}`, 'Bounded actor count and fixed AI tick'],
+          pacing: 'Platform spacing and hazard density increase within the scene budget.',
+          sfx: ['Jump / land', 'Objective pickup', 'Damage / stage clear'],
+        };
+      default:
+        return {
+          loop: `Explore the ${primaryDimension} play space → use ${moveCfg.label} and ${skillCfg.label} → complete the ${bp.genreId} objective → progress to the next stage.`,
+          mechanics: [
+            `Movement: ${moveCfg.label} (${bp.speedMul}x speed, ${bp.physicsMode} physics)`,
+            `Primary action: ${skillCfg.label}; behavior profile: ${behaviorCfg.label}`,
+            'Genre objective, stage progression and bounded interaction rules',
+          ],
+          hazards: [['Entry challenge'], ['Genre-specific obstacle pattern'], ['Final stage challenge']],
+          hud: ['Health / objective state', 'Score / progress', 'Active action state', 'Compact touch controls >=44px'],
+          keyboard: ['WASD / Arrow: Move', 'Space: Jump / confirm', 'J: Primary action', 'K: Secondary action', 'P / Esc: Pause'],
+          touch: 'Floating thumbstick with contextual action buttons >=44px.',
+          ai: [`Behavior profile: ${behaviorCfg.label}`, '15Hz fixed AI tick with bounded work', 'Telegraph before high-impact actions'],
+          pacing: 'Stage escalation with bounded entity and effect counts.',
+          sfx: ['Primary action', 'Objective feedback', 'Stage transition'],
+        };
+    }
+  })();
+
+  const runtimeNote = primaryDimension === '2.5D'
+    ? 'Runtime capability: Canvas 2D with pseudo-3D / Mode-7 presentation; a production perspective-3D GPU renderer is not connected.'
+    : 'Runtime capability: Canvas 2D gameplay path.';
+  const racingLimit = bp.genreId === 'racing'
+    ? ['Racing scope: current gameplay is a 3-lane runner prototype; vehicle dynamics, garage vehicles and true 3D driving are not implemented.']
+    : [];
 
   return {
     seed: bp.seed,
+    warnings: promptWarnings,
     title: bp.title,
     synopsis,
-    coreLoop: `Eksplorasi 3 Act (${primaryDimension}) -> ${moveCfg.label} & ${skillCfg.label} -> Aktifkan Switch & Kumpulkan Light Shards -> Hadapi Boss dengan ${behaviorCfg.label} -> Buka Gerbang.`,
+    coreLoop: plan.loop,
     targetEngineStack,
     primaryDimension,
-    mechanics: [
-      `Gerak ${moveCfg.label} (${bp.speedMul}x speed, ${bp.physicsMode} physics)`,
-      `Skill Utama ${skillCfg.label} + Parry Window & Burst Finisher`,
-      `3-Level Escalation + Floor Switch & Portal Gate Logic`,
-      ...bp.rules.map((r) => `Rule: ${r.condition} -> ${r.action}`),
-    ],
+    mechanics: [...plan.mechanics, runtimeNote, ...bp.rules.map((r) => `Rule: ${r.condition} -> ${r.action}`), ...racingLimit],
     scenePlan: bp.levelQuests.map((q, idx) => ({
       code: `ACT-${idx + 1}`,
       name: q.title,
       objective: q.objective,
-      hazards:
-        idx === 0
-          ? ['Slime Patrol', 'Gap Platforms']
-          : idx === 1
-            ? ['Ranged Wisp', 'Switch Puzzle']
-            : ['Armored Sentinel', '3-Phase Boss Kala'],
+      hazards: plan.hazards[idx] ?? [],
       biomeStyle: traits.artStyleId,
     })),
     hudSpec: {
-      layoutPreset: 'Itel-A70-Eco Safe HUD',
-      elements: ['HP/Energy Bar', 'Shard & Switch Counter', 'Combo & Score', 'Active Skill Cooldown', 'Compact Touch Cluster >=44px'],
+      layoutPreset: bp.genreId === 'racing' ? 'Compact Mode-7 Race HUD' : 'Responsive Mobile HUD',
+      elements: plan.hud,
       safeMarginPx: 14,
     },
-    ioBindings: {
-      keyboard: ['WASD / Arrow: Move', 'Space: Jump', 'J: Attack', 'K: Dash', 'L: Burst', 'P / Esc: Pause'],
-      touchErgonomics: 'Floating Thumbstick + >=44px Action Buttons (Thumb-Safe)',
-    },
+    ioBindings: { keyboard: plan.keyboard, touchErgonomics: plan.touch },
     aiSpec: {
-      enemyBehaviors: [`Behavior Profile: ${behaviorCfg.label}`, '15Hz Fixed AI Tick + Max 2 Attack Tokens', 'Telegraph Warning Ring before Strike'],
-      companionAi: bp.aiMode === 'autopilot' ? 'Auto-Play Full Hero Pilot' : bp.aiMode === 'coop' ? 'Luma Spirit Co-Op Assist' : 'Solo Manual Mastery',
-      pacingDirector: 'Dynamic Energy & Potion Drop + Thermal 30FPS Eco Guard',
+      enemyBehaviors: plan.ai,
+      companionAi: bp.aiMode === 'autopilot'
+        ? 'Autopilot mode selected; implementation remains genre/runtime bounded.'
+        : bp.aiMode === 'coop'
+          ? 'Co-op companion mode selected where supported.'
+          : 'Solo manual play.',
+      pacingDirector: plan.pacing,
     },
     audioSpec: {
       bgmStyle: `${(bp.bgmTrack?.scale ?? 'pentatonic').toUpperCase()} Procedural Chiptune/Hybrid`,
       bpm: bp.bgmTrack?.bpm ?? 128,
-      sfxChannels: ['Jump/Land ZzFX', 'Slash & Parry Hit', 'Shard Chime & Gate Fanfare'],
-      dubbingVoice: 'Offline Formant Hero/Narrator Voice + SRT Subtitles',
+      sfxChannels: plan.sfx,
+      dubbingVoice: bp.genreId === 'visual_novel'
+        ? 'Dialogue voice synthesis with subtitle export where available.'
+        : 'Optional synthesized voice / subtitle export.',
     },
     matchedProjects: projects,
     matchedAssets: assets,

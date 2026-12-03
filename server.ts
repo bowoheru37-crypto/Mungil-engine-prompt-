@@ -10,7 +10,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
 
 interface GitHubServerSession {
   token: string;
@@ -23,6 +23,50 @@ interface GitHubServerSession {
 
 const githubSessions = new Map<string, GitHubServerSession>();
 const pendingOAuthStates = new Map<string, number>();
+const rateLimitBuckets = new Map<string, { startedAt: number; count: number }>();
+const GITHUB_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_GITHUB_SESSIONS = 256;
+const MAX_PENDING_OAUTH_STATES = 512;
+const MAX_RATE_LIMIT_BUCKETS = 2048;
+
+function isSameOriginRequest(req: Request): boolean {
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string' || !origin) return false;
+  try {
+    return new URL(origin).origin === new URL(getAppBaseUrl(req)).origin;
+  } catch {
+    return false;
+  }
+}
+
+function isRateLimited(req: Request, key: string, limit: number, windowMs: number): boolean {
+  const now = Date.now();
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const bucketKey = key + ':' + ip;
+  if (rateLimitBuckets.size >= MAX_RATE_LIMIT_BUCKETS && !rateLimitBuckets.has(bucketKey)) {
+    for (const [candidate, bucket] of rateLimitBuckets) {
+      if (now - bucket.startedAt >= windowMs) rateLimitBuckets.delete(candidate);
+    }
+    while (rateLimitBuckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+      const oldest = rateLimitBuckets.keys().next().value as string | undefined;
+      if (!oldest) break;
+      rateLimitBuckets.delete(oldest);
+    }
+  }
+  let bucket = rateLimitBuckets.get(bucketKey);
+  if (!bucket || now - bucket.startedAt >= windowMs) {
+    bucket = { startedAt: now, count: 0 };
+    rateLimitBuckets.set(bucketKey, bucket);
+  }
+  bucket.count += 1;
+  return bucket.count > limit;
+}
+
+function pruneExpiredGitHubSessions(now = Date.now()): void {
+  for (const [sid, session] of githubSessions) {
+    if (now - session.createdAt >= GITHUB_SESSION_TTL_MS) githubSessions.delete(sid);
+  }
+}
 
 function createGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -53,12 +97,17 @@ function parseCookies(req: Request): Record<string, string> {
 
 function getAppBaseUrl(req: Request): string {
   const configured = process.env.APP_URL?.trim();
-  if (configured) return configured.replace(/\/+$/, '');
-  const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim() || req.protocol || 'http';
-  const host = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.get('host') || `localhost:${PORT}`;
-  return `${proto}://${host}`;
+  const candidate = configured || `${req.protocol || 'http'}://${req.get('host') || `localhost:${PORT}`}`;
+  try {
+    const parsed = new URL(candidate);
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+      return `http://localhost:${PORT}`;
+    }
+    return parsed.origin;
+  } catch {
+    return `http://localhost:${PORT}`;
+  }
 }
-
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
@@ -89,16 +138,24 @@ function buildCookieString(name: string, value: string, maxAgeSec: number): stri
 }
 
 function getActiveGitHubSession(req: Request): GitHubServerSession | null {
+  pruneExpiredGitHubSessions();
   const cookies = parseCookies(req);
   const sid = cookies.mungil_gh_sid;
   if (!sid) return null;
-  return githubSessions.get(sid) ?? null;
+  const session = githubSessions.get(sid);
+  if (!session || Date.now() - session.createdAt >= GITHUB_SESSION_TTL_MS) {
+    if (session) githubSessions.delete(sid);
+    return null;
+  }
+  return session;
 }
 
 async function startServer(): Promise<void> {
   const app = express();
-  app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  const proxyHops = Number.parseInt(process.env.TRUST_PROXY_HOPS ?? '0', 10);
+  app.set('trust proxy', Number.isFinite(proxyHops) && proxyHops > 0 ? proxyHops : false);
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '2mb', strict: true }));
 
   app.get('/api/health', (req: Request, res: Response) => {
     const ghSession = getActiveGitHubSession(req);
@@ -148,11 +205,17 @@ async function startServer(): Promise<void> {
     }
 
     const state = crypto.randomBytes(16).toString('hex');
-    pendingOAuthStates.set(state, Date.now());
-    // Purge expired states older than 10 minutes
-    const cutoff = Date.now() - 10 * 60 * 1000;
+    const now = Date.now();
+    pendingOAuthStates.set(state, now);
+    // Keep the one-time OAuth state store bounded and expire entries after 10 minutes.
+    const cutoff = now - 10 * 60 * 1000;
     for (const [k, ts] of pendingOAuthStates.entries()) {
       if (ts < cutoff) pendingOAuthStates.delete(k);
+    }
+    while (pendingOAuthStates.size > MAX_PENDING_OAUTH_STATES) {
+      const oldest = pendingOAuthStates.keys().next().value as string | undefined;
+      if (!oldest) break;
+      pendingOAuthStates.delete(oldest);
     }
 
     const params = new URLSearchParams({
@@ -180,7 +243,15 @@ async function startServer(): Promise<void> {
     const clientSecret = process.env.GITHUB_CLIENT_SECRET?.trim();
     const callbackUrl = `${getAppBaseUrl(req)}/auth/callback`;
 
-    if (!code || !state || !pendingOAuthStates.has(state) || (cookieState && cookieState !== state)) {
+    const stateCreatedAt = state ? pendingOAuthStates.get(state) : undefined;
+    if (
+      !code ||
+      !state ||
+      !cookieState ||
+      cookieState !== state ||
+      stateCreatedAt === undefined ||
+      Date.now() - stateCreatedAt > 10 * 60 * 1000
+    ) {
       res.status(400).send('<html><body><p>Invalid or expired GitHub OAuth state.</p></body></html>');
       return;
     }
@@ -205,6 +276,7 @@ async function startServer(): Promise<void> {
           code,
           redirect_uri: callbackUrl,
         }),
+        signal: AbortSignal.timeout(5_000),
       });
       const tokenData = (await tokenResp.json()) as { access_token?: string; scope?: string; error_description?: string };
       if (!tokenData.access_token) {
@@ -218,10 +290,21 @@ async function startServer(): Promise<void> {
           Authorization: `Bearer ${tokenData.access_token}`,
           'User-Agent': 'MungilEngine-V7',
         },
+        signal: AbortSignal.timeout(5_000),
       });
       const userJson = (await userResp.json()) as { login?: string; avatar_url?: string; name?: string };
+      if (!userResp.ok || typeof userJson.login !== 'string' || !userJson.login) {
+        res.status(502).send('<html><body><p>GitHub user profile lookup failed.</p></body></html>');
+        return;
+      }
+      pruneExpiredGitHubSessions();
+      while (githubSessions.size >= MAX_GITHUB_SESSIONS) {
+        const oldest = githubSessions.keys().next().value as string | undefined;
+        if (!oldest) break;
+        githubSessions.delete(oldest);
+      }
       const sid = crypto.randomBytes(24).toString('hex');
-      const login = userJson.login || 'github-user';
+      const login = userJson.login;
       githubSessions.set(sid, {
         token: tokenData.access_token,
         login,
@@ -236,13 +319,14 @@ async function startServer(): Promise<void> {
         buildCookieString('mungil_gh_state', '', 0),
       ]);
       const safeLogin = escapeHtml(login);
+      const targetOrigin = new URL(callbackUrl).origin;
       res.send(`<!doctype html>
 <html>
   <body style="font-family:system-ui,sans-serif;background:#0b1221;color:#f3f7f4;padding:24px;text-align:center">
     <p>Connected GitHub account <strong>@${safeLogin}</strong>. Closing window...</p>
     <script>
       if (window.opener) {
-        window.opener.postMessage({ type: 'GITHUB_OAUTH_SUCCESS', login: ${JSON.stringify(login)} }, '*');
+        window.opener.postMessage({ type: 'GITHUB_OAUTH_SUCCESS', login: ${JSON.stringify(login)} }, ${JSON.stringify(targetOrigin)});
         window.close();
       } else {
         window.location.href = '/';
@@ -261,8 +345,8 @@ async function startServer(): Promise<void> {
 
   app.post('/api/auth/github/logout', (req: Request, res: Response) => {
     const reqHeader = req.headers['x-requested-with'];
-    if (!reqHeader) {
-      res.status(403).json({ ok: false, error: 'Missing anti-CSRF header.' });
+    if (reqHeader !== 'MungilEngineV7' || !isSameOriginRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid same-origin anti-CSRF request.' });
       return;
     }
     const cookies = parseCookies(req);
@@ -274,6 +358,10 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/ai/asset-blueprint', async (req: Request, res: Response) => {
+    if (isRateLimited(req, 'ai-asset-blueprint', 12, 60_000)) {
+      res.status(429).json({ ok: false, fallbackAvailable: true, error: 'AI request limit reached. Retry shortly.' });
+      return;
+    }
     const ai = createGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -652,12 +740,12 @@ Return a concise JSON spec for title, refinedPrompt (with action verbs like jala
   });
 
   app.post('/api/github/push', async (req: Request, res: Response) => {
+    if (isRateLimited(req, 'github-push', 20, 60_000)) {
+      res.status(429).json({ ok: false, error: 'GitHub push rate limit reached. Retry shortly.' });
+      return;
+    }
     const reqHeader = req.headers['x-requested-with'];
-    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-    const forwardedHost =
-      (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.get('host') || '';
-    const originAllowed = Boolean(originHeader && forwardedHost && originHeader.includes(forwardedHost));
-    if (!reqHeader && !originAllowed) {
+    if (reqHeader !== 'MungilEngineV7' || !isSameOriginRequest(req)) {
       res.status(403).json({
         ok: false,
         repo: '',
@@ -671,7 +759,7 @@ Return a concise JSON spec for title, refinedPrompt (with action verbs like jala
     }
 
     const session = getActiveGitHubSession(req);
-    const serverToken = session?.token || process.env.GITHUB_TOKEN?.trim() || '';
+    const serverToken = session?.token || (process.env.GITHUB_ALLOW_SERVER_TOKEN_PUSH === 'true' ? process.env.GITHUB_TOKEN?.trim() || '' : '');
     const body = (req.body ?? {}) as {
       repo?: string;
       branch?: string;
@@ -698,6 +786,27 @@ Return a concise JSON spec for title, refinedPrompt (with action verbs like jala
         note: 'Invalid repository slug, branch name, or file batch (1–10 files required).',
       });
       return;
+    }
+
+    if (!session && process.env.GITHUB_TOKEN?.trim()) {
+      const allowedRepos = new Set(
+        (process.env.GITHUB_ALLOWED_REPOS ?? '')
+          .split(',')
+          .map((value) => value.trim().toLowerCase())
+          .filter(Boolean)
+      );
+      if (!allowedRepos.has(repo.toLowerCase())) {
+        res.status(403).json({
+          ok: false,
+          repo,
+          branch,
+          authenticated: false,
+          pushedCount: 0,
+          results: [],
+          note: 'Server-token pushes require the repository to be listed in GITHUB_ALLOWED_REPOS.',
+        });
+        return;
+      }
     }
 
     if (!serverToken) {
