@@ -1168,6 +1168,8 @@ export interface GameSpecV2 {
   title: string;
   heroName: string;
   genreId: string;
+  genreResolution?: 'explicit' | 'inferred' | 'fallback';
+  warnings?: string[];
   mood: 'heroic' | 'tense' | 'mystic' | 'kinetic' | 'tranquil';
   bpm: number;
   weather: WeatherKind;
@@ -1285,6 +1287,7 @@ export interface AutoOptimizationReport {
 
 export interface GeneratedGddPlan {
   seed: number;
+  warnings?: string[];
   title: string;
   synopsis: string;
   coreLoop: string;
