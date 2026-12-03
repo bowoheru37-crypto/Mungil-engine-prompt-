@@ -35,7 +35,7 @@ This pass corrects a set of high-impact mismatches and adds an executable verifi
    - Pending OAuth state and in-memory rate-limit maps are bounded.
    - Added simple per-IP limits for AI asset blueprint requests and GitHub pushes.
    - GitHub logout and push require the exact app anti-CSRF header and an exact same-origin check; substring host matching is removed.
-   - Server-side `GITHUB_TOKEN` pushes require an explicit `GITHUB_ALLOWED_REPOS` allowlist.
+   - Server-side `GITHUB_TOKEN` pushes are disabled by default and require explicit `GITHUB_ALLOW_SERVER_TOKEN_PUSH=true` plus a `GITHUB_ALLOWED_REPOS` allowlist.
    - Proxy trust defaults to disabled; set `TRUST_PROXY_HOPS` only to the actual trusted proxy hop count.
    - `APP_URL` is documented as the canonical deployment origin.
 
