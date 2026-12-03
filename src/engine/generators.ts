@@ -151,10 +151,10 @@ interface HarmonizedPalette {
 export function getPromptPaletteTheme(prompt: string): 'fire' | 'ice' | 'forest' | 'void' | null {
   const text = prompt.toLowerCase();
   const has = (pattern: RegExp) => pattern.test(text);
-  if (has(/(^|[^\\p{L}\\p{N}_])(?:fire|api|crimson)(?=$|[^\\p{L}\\p{N}_])/u)) return 'fire';
-  if (has(/(^|[^\\p{L}\\p{N}_])(?:ice|es|frost)(?=$|[^\\p{L}\\p{N}_])/u)) return 'ice';
-  if (has(/(^|[^\\p{L}\\p{N}_])(?:forest|hutan|emerald)(?=$|[^\\p{L}\\p{N}_])/u)) return 'forest';
-  if (has(/(^|[^\\p{L}\\p{N}_])(?:void|shadow|obsidian)(?=$|[^\\p{L}\\p{N}_])/u)) return 'void';
+  if (has(/(^|[^\p{L}\p{N}_])(?:fire|api|crimson)(?=$|[^\p{L}\p{N}_])/u)) return 'fire';
+  if (has(/(^|[^\p{L}\p{N}_])(?:ice|es|frost)(?=$|[^\p{L}\p{N}_])/u)) return 'ice';
+  if (has(/(^|[^\p{L}\p{N}_])(?:forest|hutan|emerald)(?=$|[^\p{L}\p{N}_])/u)) return 'forest';
+  if (has(/(^|[^\p{L}\p{N}_])(?:void|shadow|obsidian)(?=$|[^\p{L}\p{N}_])/u)) return 'void';
   return null;
 }
 
