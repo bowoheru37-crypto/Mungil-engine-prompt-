@@ -78,9 +78,8 @@ This pass corrects a set of high-impact mismatches and adds an executable verifi
 
 ### Dependency and deployment reproducibility
 
-- There is no committed `package-lock.json` or other npm lockfile on the repository baseline.
-- Dependency ranges are not a reproducible build. Generate and review a lockfile, pin the Node version and use `npm ci` before treating CI as a release gate.
-- The GitHub Actions workflow added in this branch is a first verification harness. It does not replace a dependency audit, SBOM, license scan, secret scan or signed artifact provenance.
+- The `main` baseline had no committed `package-lock.json`; the branch bootstrap workflow generated and committed one, and subsequent CI runs use `npm ci`.
+- The dependency graph is now locked on this feature branch. Dependency audit, SBOM, license scan, secret scan and signed artifact provenance remain separate release gates.
 
 ## Device-tier policy
 
@@ -118,4 +117,16 @@ These are technical discovery sources, not blanket permission to copy their code
 
 ## Verification status
 
-This document records the source changes and the intended CI checks. It does not claim that CI, the full production build, browser E2E, security penetration tests or physical Android benchmarks have passed. Record the exact workflow run and commit SHA in this section after GitHub Actions completes.
+<badge-placeholder/>
+
+- Latest source commit tested: `a944f2c0b03eed067ac5a167a25e4c0b02ac67d5`.
+- GitHub Actions run: https://github.com/bowoheru37-crypto/Mungil-engine-prompt-/actions/runs/47014550608 — **success**.
+- Locked dependency installation (`npm ci`): PASS.
+- TypeScript validation (`npm run lint`): PASS.
+- Engine + prompt tests: **47/47 PASS**.
+- Production web build: PASS. Main JavaScript bundle: 657.38 kB minified / 194.29 kB gzip.
+- Not run: browser/Playwright end-to-end tests, server security penetration tests, real mobile browser/WebView profiling, thermal/battery tests and physical itel device verification.
+
+### Library workspace boundary
+
+The Library's latest documented editable working source remains RUN45, a reconstructed RUN43 workspace with 412/412 focused tests; RUN47/RUN48 were not surfaced as a complete editable source archive. The GitHub repository changed in this branch is a separate React/Vite prompt-generator implementation. These changes are **not** a source-level merge into the RUN45 canonical workspace and do not update the Studio/PWA/Android runtime mirrors. Do not merge the two source trees without the exact editable workspace files and a provenance/checksum comparison.
