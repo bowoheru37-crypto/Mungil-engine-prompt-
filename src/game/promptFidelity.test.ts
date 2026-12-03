@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { parseGamePromptIntentV2 } from '../engine/binaryFoundation.ts';
+import { forgeCompleteGamePackage } from '../engine/gameForgePipeline.ts';
+import { DEFAULT_PROMPT_TRAITS } from '../engine/traitOptions.ts';
+
+const cases: Array<[string, string]> = [
+  ['side scrolling platform game with jumps', 'platformer'],
+  ['isometric puzzle maze with switches', 'puzzle'],
+  ['3D metroidvania with ability gated ruins', 'metroidvania'],
+  ['Mode 7 kart racing on a highway', 'racing'],
+  ['space shooter with blasters', 'shooter'],
+  ['danmaku bullet hell with radial curtains', 'bullet_hell'],
+  ['procedural roguelike dungeon run', 'roguelike'],
+  ['survive the night patrol with scarce resources', 'survival'],
+  ['1v1 arena fighter with combos', 'fighter'],
+  ['interactive logic puzzle with blocks', 'puzzle'],
+  ['branching visual novel with dialogue choices', 'visual_novel'],
+  ['tower defense with turrets and waves', 'tower_defense'],
+  ['idle incremental coin clicker', 'idle'],
+  ['three lane rhythm game with beatmap', 'rhythm'],
+  ['AI arena co-op companion battle', 'ai_arena'],
+  ['top down RPG quest in a dungeon', 'rpg'],
+];
+
+test('prompt intent recognizes all supported genre families without broad-keyword collisions', () => {
+  for (const [prompt, expected] of cases) {
+    assert.equal(parseGamePromptIntentV2(prompt).genreId, expected, prompt);
+  }
+});
+
+test('racing prompts produce a truthful 2.5D lane-runner plan rather than a fabricated vehicle simulator', () => {
+  const forged = forgeCompleteGamePackage(123456, 'Mode-7 kart racing on a highway', DEFAULT_PROMPT_TRAITS);
+  assert.equal(forged.blueprint.genreId, 'racing');
+  assert.equal(forged.blueprint.simKind, 'runner');
+  assert.equal(forged.blueprint.renderMode, '2.5D');
+  assert.equal(forged.gdd.primaryDimension, '2.5D');
+  assert.match(forged.gdd.coreLoop, /3-lane Mode-7 sprint/);
+  assert.ok(forged.gdd.mechanics.some((item) => item.includes('vehicle dynamics')));
+  assert.match(forged.gdd.hudSpec.layoutPreset, /Mode-7 Race HUD/);
+  assert.match(forged.blueprint.levelQuests[0].objective, /three-lane sprint/);
+  assert.equal(forged.blueprint.rules.length, 0);
+});
+
+test('identical prompt and explicit seed replay identically; a new seed changes generated output', () => {
+  const prompt = 'pixel-art platformer with a forest map and jumping';
+  const a = forgeCompleteGamePackage(777, prompt, DEFAULT_PROMPT_TRAITS);
+  const replay = forgeCompleteGamePackage(777, prompt, DEFAULT_PROMPT_TRAITS);
+  const varied = forgeCompleteGamePackage(778, prompt, DEFAULT_PROMPT_TRAITS);
+  assert.deepEqual(a.blueprint, replay.blueprint);
+  assert.deepEqual(a.hero, replay.hero);
+  assert.notEqual(a.blueprint.seed, varied.blueprint.seed);
+  assert.notDeepEqual(a.hero, varied.hero);
+});
