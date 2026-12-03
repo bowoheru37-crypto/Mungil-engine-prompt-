@@ -390,6 +390,24 @@ export function compileGddAndSystemsPlan(
   bp: GeneratedGameBlueprintSpec,
   optimization: AutoOptimizationReport
 ): GeneratedGddPlan {
+  const promptIntent = parseGamePromptIntentV2(prompt, traits);
+  const capabilityWarnings: Record<string, string> = {
+    rpg: 'Full quest graph, dialogue branches, inventory and persistent progression are not connected to the current starter runtime.',
+    metroidvania: 'Persistent ability unlocks and interconnected room transitions are not connected.',
+    roguelike: 'Procedural room graph, permadeath and meta-progression are not fully implemented.',
+    survival: 'Long-lived resource simulation, crafting and survival meters are not connected.',
+    fighter: 'Frame-accurate fighting-game combat, hitstop and full move-cancel data are not implemented.',
+    visual_novel: 'Branching dialogue state, localization and save-backed story flags are not connected.',
+    tower_defense: 'Tower placement, targeting, wave simulation and upgrade economy are not implemented.',
+    idle: 'Persistent economy, offline progress and long-duration timers are not implemented.',
+    rhythm: 'A beat-chart timing engine and audio-synchronized note judge are not connected.',
+    ai_arena: 'Online co-op and authoritative multiplayer simulation are not implemented.',
+    racing: 'Vehicle dynamics, car models, track spline simulation and true 3D driving are not implemented; the current template is a 3-lane runner.',
+  };
+  const promptWarnings = [
+    ...(promptIntent.warnings ?? []),
+    ...(capabilityWarnings[bp.genreId] ? [capabilityWarnings[bp.genreId]] : []),
+  ];
   const { projects, assets, primaryDimension } = searchEngineAndAssetReferences(prompt, traits, bp);
   const moveCfg = getMovementConfig(traits.movementStyle);
   const skillCfg = getSkillConfig(traits.skillStyle);
@@ -599,6 +617,7 @@ export function compileGddAndSystemsPlan(
 
   return {
     seed: bp.seed,
+    warnings: promptWarnings,
     title: bp.title,
     synopsis,
     coreLoop: plan.loop,
