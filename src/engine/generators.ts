@@ -1493,23 +1493,43 @@ export function generateUiScreenAsset(
 ): GeneratedUiScreenAssetSpec {
   const combinedSeed = (seed ^ hashPrompt(`ui:${prompt}:${styleId}:${modelId}`)) >>> 0;
   const spec = getStyleSpec(styleId);
+  const lower = prompt.toLowerCase();
+  const explicitUiConstraint =
+    /\\b(?:hud|ui|interface|menu|heads-up display|square|rounded|radius)\\b|antarmuka|tampilan|sudut/i.test(lower);
+  const hideHud =
+    /\\b(?:no|without)\\s+(?:hud|ui|interface|heads-up display)\\b|tanpa\\s+(?:hud|ui|antarmuka)/i.test(lower);
+  // Randomize only unpinned presentation details. Explicit UI requests keep the
+  // stable baseline layout; "no HUD" is an exclusion, not a style preference.
+  const variationIndex = explicitUiConstraint ? 0 : (combinedSeed >>> 0) % 4;
+  const positionSets: Array<Array<[number, number]>> = [
+    [[4, 6], [4, 18], [82, 78], [82, 6]],
+    [[6, 6], [6, 20], [80, 76], [80, 6]],
+    [[4, 8], [4, 22], [82, 74], [82, 8]],
+    [[6, 8], [6, 22], [80, 74], [80, 8]],
+  ];
+  const positions = positionSets[variationIndex];
+  const paletteIndex = (offset: number) => (offset + variationIndex) % spec.palette.length;
+  const radiusDelta = [0, -2, 2, 4][variationIndex];
+  const hudElements: GeneratedUiScreenAssetSpec['hudElements'] = hideHud
+    ? []
+    : [
+        { label: 'Vitality & Energy', kind: 'bar', xPct: positions[0][0], yPct: positions[0][1] },
+        { label: 'Shard Objective', kind: 'counter', xPct: positions[1][0], yPct: positions[1][1] },
+        { label: 'Active Skill', kind: 'slot', xPct: positions[2][0], yPct: positions[2][1] },
+        { label: 'Zone Radar', kind: 'radar', xPct: positions[3][0], yPct: positions[3][1] },
+      ];
   return {
     seed: combinedSeed,
     prompt: prompt.trim() || 'Minimalist Action RPG HUD',
     title: `${(prompt.trim() || 'Game HUD').slice(0, 24)} UI`,
     styleId,
     modelId,
-    themeBg: spec.palette[0],
-    surfaceBg: spec.palette[8],
-    accentColor: spec.palette[6],
+    themeBg: spec.palette[paletteIndex(0)],
+    surfaceBg: spec.palette[paletteIndex(8)],
+    accentColor: spec.palette[paletteIndex(6)],
     textColor: spec.palette[9],
-    radiusPx: spec.uiRadius,
-    hudElements: [
-      { label: 'Vitality & Energy', kind: 'bar', xPct: 4, yPct: 6 },
-      { label: 'Shard Objective', kind: 'counter', xPct: 4, yPct: 18 },
-      { label: 'Active Skill', kind: 'slot', xPct: 82, yPct: 78 },
-      { label: 'Zone Radar', kind: 'radar', xPct: 82, yPct: 6 },
-    ],
+    radiusPx: Math.max(2, spec.uiRadius + radiusDelta),
+    hudElements,
   };
 }
 
