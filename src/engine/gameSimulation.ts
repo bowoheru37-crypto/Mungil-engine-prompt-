@@ -868,7 +868,9 @@ export function stepGameWorld(
   const events: SimEventOut[] = [];
   if (world.status !== 'playing') return events;
 
-  const dt = Math.min(0.05, Math.max(0.001, dtRaw));
+  const dt = Number.isFinite(dtRaw) ? Math.min(0.05, Math.max(0.001, dtRaw)) : 1 / 60;
+  const moveX = Number.isFinite(input.moveX) ? Math.max(-1, Math.min(1, input.moveX)) : 0;
+  const moveY = Number.isFinite(input.moveY) ? Math.max(-1, Math.min(1, input.moveY)) : 0;
   world.time += dt;
   world.simStepTick += 1;
   world.lowHpRuleCooldown = Math.max(0, world.lowHpRuleCooldown - dt);
@@ -953,11 +955,11 @@ export function stepGameWorld(
   if (sim === 'runner') {
     // Mode-7 3-Lane Auto-Forward Highway Sprint
     if (world.laneSwitchCooldown <= 0) {
-      if (input.moveY < -0.35 || input.jumpPressed) {
+      if (moveY < -0.35 || input.jumpPressed) {
         world.lane = Math.max(0, world.lane - 1) as 0 | 1 | 2;
         world.laneSwitchCooldown = 0.16;
         events.push({ type: 'sfx', detail: 'footstep', x: 0 });
-      } else if (input.moveY > 0.35) {
+      } else if (moveY > 0.35) {
         world.lane = Math.min(2, world.lane + 1) as 0 | 1 | 2;
         world.laneSwitchCooldown = 0.16;
         events.push({ type: 'sfx', detail: 'footstep', x: 0 });
@@ -967,7 +969,7 @@ export function stepGameWorld(
     world.speedKmh += (targetSpeed - world.speedKmh) * Math.min(1, dt * 6);
     const roadScrollVx = world.speedKmh * 0.72;
     world.trackDist += world.speedKmh * 0.36 * dt;
-    p.x = Math.min(def.gate.x + 12, p.x + Math.max(20, input.moveX * 95 + roadScrollVx * 0.16) * dt);
+    p.x = Math.min(def.gate.x + 12, p.x + Math.max(20, moveX * 95 + roadScrollVx * 0.16) * dt);
     const targetLaneY = 215 + world.lane * 68;
     p.y += (targetLaneY - p.y) * Math.min(1, dt * 14);
     p.vx = roadScrollVx;
@@ -992,18 +994,18 @@ export function stepGameWorld(
   } else if (sim === 'rhythm') {
     // 3-Lane BPM Beat-Note Catcher
     if (world.laneSwitchCooldown <= 0) {
-      if (input.moveY < -0.35 || input.jumpPressed) {
+      if (moveY < -0.35 || input.jumpPressed) {
         world.lane = Math.max(0, world.lane - 1) as 0 | 1 | 2;
         world.laneSwitchCooldown = 0.14;
-      } else if (input.moveY > 0.35) {
+      } else if (moveY > 0.35) {
         world.lane = Math.min(2, world.lane + 1) as 0 | 1 | 2;
         world.laneSwitchCooldown = 0.14;
       }
     }
-    p.x = Math.max(80, Math.min(280, p.x + input.moveX * 140 * dt));
+    p.x = Math.max(80, Math.min(280, p.x + moveX * 140 * dt));
     const targetLaneY = 215 + world.lane * 68;
     p.y += (targetLaneY - p.y) * Math.min(1, dt * 16);
-    p.vx = input.moveX * 140;
+    p.vx = moveX * 140;
     p.vy = 0;
     p.facing = 1;
     const noteSpeed = (175 + world.level * 22) * config.speedMul;
@@ -1043,21 +1045,21 @@ export function stepGameWorld(
     if (p.dashTimer <= 0) {
       const accel = config.physicsMode === 'Realistis' ? 9 : 16;
       const vyMul = sim === 'shooter' ? 1.0 : 0.92;
-      p.vx += (input.moveX * maxMoveSpeed - p.vx) * Math.min(1, dt * accel);
-      p.vy += (input.moveY * maxMoveSpeed * vyMul - p.vy) * Math.min(1, dt * accel);
-      if (Math.abs(input.moveX) > 0.15) {
-        p.facing = input.moveX > 0 ? 1 : -1;
+      p.vx += (moveX * maxMoveSpeed - p.vx) * Math.min(1, dt * accel);
+      p.vy += (moveY * maxMoveSpeed * vyMul - p.vy) * Math.min(1, dt * accel);
+      if (Math.abs(moveX) > 0.15) {
+        p.facing = moveX > 0 ? 1 : -1;
       }
     }
     p.grounded = false;
   } else {
     // Standard Platformer / Brawler / Defense / Collector / Visual Novel
     if (p.dashTimer <= 0) {
-      const targetVx = sim === 'visual_novel' ? 0 : input.moveX * maxMoveSpeed;
+      const targetVx = sim === 'visual_novel' ? 0 : moveX * maxMoveSpeed;
       const accel = config.physicsMode === 'Realistis' ? 10 : 18;
       p.vx += (targetVx - p.vx) * Math.min(1, dt * accel);
-      if (Math.abs(input.moveX) > 0.15) {
-        p.facing = input.moveX > 0 ? 1 : -1;
+      if (Math.abs(moveX) > 0.15) {
+        p.facing = moveX > 0 ? 1 : -1;
       }
     }
 
@@ -1095,9 +1097,9 @@ export function stepGameWorld(
     p.parryTimer = 0.22 + behaviorTrait.parryWindowBonusSec;
     p.invulnTimer = Math.max(p.invulnTimer, 0.22 + behaviorTrait.parryWindowBonusSec * 0.5);
     if (isFree2D) {
-      const len = Math.hypot(input.moveX, input.moveY) || 1;
-      const dx = Math.abs(input.moveX) + Math.abs(input.moveY) > 0.1 ? input.moveX / len : p.facing;
-      const dy = Math.abs(input.moveX) + Math.abs(input.moveY) > 0.1 ? input.moveY / len : 0;
+      const len = Math.hypot(moveX, moveY) || 1;
+      const dx = Math.abs(moveX) + Math.abs(moveY) > 0.1 ? moveX / len : p.facing;
+      const dy = Math.abs(moveX) + Math.abs(moveY) > 0.1 ? moveY / len : 0;
       p.vx = dx * 420 * config.speedMul * moveTrait.speedMult;
       p.vy = dy * 420 * config.speedMul * moveTrait.speedMult;
     } else {
@@ -1166,7 +1168,7 @@ export function stepGameWorld(
         const dy = Math.abs(e.y - p.y);
         if (dx <= e.r + (isFree2D ? 44 : 34) && dy <= e.r + (isFree2D ? 44 : 32)) {
           landed = true;
-          if (sim === 'brawler' && input.moveY < -0.25) {
+          if (sim === 'brawler' && moveY < -0.25) {
             e.vy = -210;
           }
           damageEnemy(world, e, damage, p.facing * (sim === 'brawler' ? 190 : 140), events);
