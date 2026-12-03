@@ -1,17 +1,17 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { GameShell } from './components/GameShell';
 import { LandingPage } from './components/LandingPage';
 import { LoadingScreen } from './components/LoadingScreen';
 import { OfflineToast } from './components/OfflineToast';
-import { StudioWorkspace } from './components/StudioWorkspace';
+const StudioWorkspace = lazy(() => import('./components/StudioWorkspace').then((module) => ({ default: module.StudioWorkspace })));
+const LazyGameShell = lazy(() => import('./components/GameShell').then((module) => ({ default: module.GameShell })));
 import { DEFAULT_STYLE_OVERRIDES } from './engine/artStyles';
 import { soundEngine } from './engine/audio';
 import { MungilEngineApi } from './engine/bytecode';
 import { GENRE_TEMPLATES } from './engine/catalogs';
 import { createDeviceProfile } from './engine/deviceProfiler';
 import { createSessionSeed } from './engine/sessionSeed';
-import { forgeCompleteGamePackage } from './engine/gameForgePipeline';
 import {
   createLevelWorld,
   extractWorldSaveProgress,
@@ -19,7 +19,6 @@ import {
   toHudSnapshot,
   type GameWorld,
 } from './engine/gameSimulation';
-import { generateCharacter, generateMusicTrack } from './engine/generators';
 import {
   buildSavePayload,
   deleteSlotLocal,
@@ -306,12 +305,17 @@ export default function App() {
    * Executes the Prompt -> Reference Search -> GDD -> Auto-Optimization -> Loading Screen ('generating') -> Gameplay ('playing') flow,
    * forging cohesive Image, Music, Video, and World blueprint artifacts in one unified pass and saving into Pustaka User.
    */
-  const startPromptGeneration = useCallback(() => {
+  const startPromptGeneration = useCallback(async () => {
     if (genTimerRef.current !== null) {
       window.clearTimeout(genTimerRef.current);
       genTimerRef.current = null;
     }
 
+    setShellState('generating');
+    const [{ forgeCompleteGamePackage }, { generateCharacter, generateMusicTrack }] = await Promise.all([
+      import('./engine/gameForgePipeline'),
+      import('./engine/generators'),
+    ]);
     const seed = createSessionSeed();
     const forged = forgeCompleteGamePackage(seed, promptText, traits);
     const bp = forged.blueprint;
@@ -448,7 +452,8 @@ export default function App() {
   }, [deviceProfile.dynamicScale, deviceProfile.powerSaveActive, deviceProfile.targetFps, muted, promptText, traits]);
 
   const handleLaunchPublishedGame = useCallback(
-    (entry: PublishedGameEntry) => {
+    async (entry: PublishedGameEntry) => {
+      const { generateCharacter, generateMusicTrack } = await import('./engine/generators');
       const bp = entry.blueprint;
       setActivePublishedId(entry.id);
       setActiveBlueprint(bp);
@@ -504,13 +509,14 @@ export default function App() {
   );
 
   const handlePublishToPublic = useCallback(
-    (entryOverride?: PublishedGameEntry) => {
+    async (entryOverride?: PublishedGameEntry) => {
       let target = entryOverride;
       if (!target) {
         if (activePublishedId) {
           target = userGameLibrary.find((g) => g.id === activePublishedId);
         }
         if (!target) {
+          const { forgeCompleteGamePackage } = await import('./engine/gameForgePipeline');
           const forged = forgeCompleteGamePackage(activeBlueprint?.seed ?? 7070, promptText, traits);
           target = {
             id: activePublishedId ?? `game_${forged.blueprint.seed}`,
@@ -727,7 +733,7 @@ export default function App() {
   } else {
     // Screen 3: Playable Gameplay Viewport ('playing' / 'paused' / 'victory' / 'gameover' / 'title')
     screenNode = (
-      <GameShell
+      <LazyGameShell
         shellState={shellState}
         setShellState={setShellState}
         activeLevel={activeLevel}
@@ -808,7 +814,9 @@ export default function App() {
 
   return (
     <>
-      {screenNode}
+      <Suspense fallback={<div role="status" className="flex min-h-screen items-center justify-center bg-[#0B1221] px-4 text-sm text-slate-300">Loading game workspace…</div>}>
+        {screenNode}
+      </Suspense>
       <OfflineToast isOnline={isOnline} lang={lang} shellState={shellState} />
     </>
   );
