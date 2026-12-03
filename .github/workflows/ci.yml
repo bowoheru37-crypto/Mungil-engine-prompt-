@@ -27,6 +27,8 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Production dependency security audit
         run: npm audit --omit=dev --audit-level=high
+      - name: Full dependency security audit
+        run: npm audit --audit-level=high
       - name: TypeScript validation
         run: npm run lint
       - name: Engine and prompt tests
