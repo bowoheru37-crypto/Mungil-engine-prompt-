@@ -1695,7 +1695,7 @@ export function GameShell({
                   </div>
                   {activeGdd && (
                     <div className="text-[10px] leading-relaxed text-slate-300">
-                      GDD: {activeGdd.primaryDimension} · {activeGdd.optimization.afterDrawCalls} DC · {activeGdd.optimization.afterHeroTris} tris · Opt {activeGdd.optimization.optimizationScore}%
+                      GDD: {activeGdd.primaryDimension} · {activeGdd.optimization.afterDrawCalls} DC est · {activeGdd.optimization.afterHeroTris} tris est · Performance {activeGdd.optimization.measurementStatus === 'measured' ? `${activeGdd.optimization.optimizationScore}%` : 'not measured'}
                     </div>
                   )}
                   {onPublishToPublic && (
