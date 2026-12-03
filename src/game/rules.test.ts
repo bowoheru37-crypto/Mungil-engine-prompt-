@@ -906,7 +906,7 @@ test('Tripo/Meshy Low-Poly 3D Mesh Generator & InstaPlay Complete Game Forge obe
   assert.equal(bp.aiMode, 'autopilot');
   assert.equal(bp.prefabs.length, 3);
   assert.equal(bp.levelQuests.length, 3);
-  assert.equal(bp.budgetReport.passesA70, true);
+  assert.equal(bp.budgetReport.passesA70, false); // device verification is not available in a static blueprint generator
   assert.ok(bp.budgetReport.drawCallsEst < SPACE3D_CONSTANTS.MAX_DRAW_CALLS);
   assert.ok(heroMesh.conversion);
   assert.equal(heroMesh.conversion.autoConvertedForA70, true);
