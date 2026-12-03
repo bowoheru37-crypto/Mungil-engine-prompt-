@@ -1495,9 +1495,9 @@ export function generateUiScreenAsset(
   const spec = getStyleSpec(styleId);
   const lower = prompt.toLowerCase();
   const explicitUiConstraint =
-    /\\b(?:hud|ui|interface|menu|heads-up display|square|rounded|radius)\\b|antarmuka|tampilan|sudut/i.test(lower);
+    /\b(?:hud|ui|interface|menu|heads-up display|square|rounded|radius)\b|antarmuka|tampilan|sudut/i.test(lower);
   const hideHud =
-    /\\b(?:no|without)\\s+(?:hud|ui|interface|heads-up display)\\b|tanpa\\s+(?:hud|ui|antarmuka)/i.test(lower);
+    /\b(?:no|without)\s+(?:hud|ui|interface|heads-up display)\b|tanpa\s+(?:hud|ui|antarmuka)/i.test(lower);
   // Randomize only unpinned presentation details. Explicit UI requests keep the
   // stable baseline layout; "no HUD" is an exclusion, not a style preference.
   const variationIndex = explicitUiConstraint ? 0 : (combinedSeed >>> 0) % 4;
