@@ -75,6 +75,23 @@ test('racing prompts produce a truthful 2.5D lane-runner plan rather than a fabr
   assert.equal(forged.blueprint.rules.length, 0);
 });
 
+test('performance report does not claim synthetic batching, mesh decimation, RAM caps or device verification', () => {
+  const forged = forgeCompleteGamePackage(2468, 'pixel platformer with a forest map', DEFAULT_PROMPT_TRAITS);
+  const report = forged.gdd.optimization;
+  const estimatedTriangles = forged.blueprint.prefabs.reduce((sum, prefab) => sum + prefab.triCount, 0);
+
+  assert.equal(report.measurementStatus, 'not_measured');
+  assert.equal(report.metricsAreEstimates, true);
+  assert.equal(report.zeroGcVerified, false);
+  assert.equal(report.withinItelA70Budget, false);
+  assert.equal(report.optimizationScore, 0);
+  assert.equal(report.afterDrawCalls, forged.blueprint.budgetReport.drawCallsEst);
+  assert.equal(report.afterHeroTris, estimatedTriangles);
+  assert.equal(forged.blueprint.budgetReport.trisEst, estimatedTriangles);
+  assert.equal(forged.blueprint.budgetReport.passesA70, false);
+  assert.ok(report.notes?.some((note) => note.includes('physical low-end Android')));
+});
+
 test('identical prompt and explicit seed replay identically; a new seed changes generated output', () => {
   const prompt = 'pixel-art platformer with a forest map and jumping';
   const a = forgeCompleteGamePackage(777, prompt, DEFAULT_PROMPT_TRAITS);
