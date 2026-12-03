@@ -1677,14 +1677,17 @@ test('GameForgePipeline matches cross-engine references, compiles GDD/HUD/IO/AI/
   assert.ok(forged.gdd.hudSpec.elements.length >= 4);
   assert.ok(forged.gdd.ioBindings.keyboard.length >= 4);
   assert.ok(forged.gdd.aiSpec.enemyBehaviors.length >= 2);
-  assert.ok(forged.gdd.optimization.afterDrawCalls <= 35);
-  assert.ok(forged.gdd.optimization.afterHeroTris <= 800);
-  assert.equal(forged.gdd.optimization.withinItelA70Budget, true);
-  assert.ok(forged.gdd.optimization.afterDrawCalls < forged.gdd.optimization.beforeDrawCalls);
-  assert.ok(forged.optimization.optimizationScore >= 85);
+  assert.equal(forged.gdd.optimization.measurementStatus, 'not_measured');
+  assert.equal(forged.gdd.optimization.metricsAreEstimates, true);
+  assert.equal(forged.gdd.optimization.withinItelA70Budget, false);
+  assert.equal(forged.gdd.optimization.zeroGcVerified, false);
+  assert.equal(forged.gdd.optimization.optimizationScore, 0);
+  assert.equal(forged.gdd.optimization.afterDrawCalls, forged.gdd.optimization.beforeDrawCalls);
+  assert.equal(forged.gdd.optimization.afterHeroTris, forged.gdd.optimization.beforeHeroTris);
 
   const manualOpt = optimizeGeneratedGameBundle(forged.blueprint, 'cyberpunk');
-  assert.equal(manualOpt.report.zeroGcVerified, true);
+  assert.equal(manualOpt.report.zeroGcVerified, false);
+  assert.equal(manualOpt.report.measurementStatus, 'not_measured');
   const manualGdd = compileGddAndSystemsPlan(
     'Cyberpunk dungeon runner',
     forged.blueprint.traits ?? DEFAULT_PROMPT_TRAITS,
