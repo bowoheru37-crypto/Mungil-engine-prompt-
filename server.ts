@@ -152,7 +152,8 @@ function getActiveGitHubSession(req: Request): GitHubServerSession | null {
 
 async function startServer(): Promise<void> {
   const app = express();
-  app.set('trust proxy', 1);
+  const proxyHops = Number.parseInt(process.env.TRUST_PROXY_HOPS ?? '0', 10);
+  app.set('trust proxy', Number.isFinite(proxyHops) && proxyHops > 0 ? proxyHops : false);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb', strict: true }));
 
@@ -783,6 +784,27 @@ Return a concise JSON spec for title, refinedPrompt (with action verbs like jala
         note: 'Invalid repository slug, branch name, or file batch (1–10 files required).',
       });
       return;
+    }
+
+    if (!session && process.env.GITHUB_TOKEN?.trim()) {
+      const allowedRepos = new Set(
+        (process.env.GITHUB_ALLOWED_REPOS ?? '')
+          .split(',')
+          .map((value) => value.trim().toLowerCase())
+          .filter(Boolean)
+      );
+      if (!allowedRepos.has(repo.toLowerCase())) {
+        res.status(403).json({
+          ok: false,
+          repo,
+          branch,
+          authenticated: false,
+          pushedCount: 0,
+          results: [],
+          note: 'Server-token pushes require the repository to be listed in GITHUB_ALLOWED_REPOS.',
+        });
+        return;
+      }
     }
 
     if (!serverToken) {
