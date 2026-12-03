@@ -1597,6 +1597,36 @@ export function generateCompleteGameBlueprint(
   const scale: GeneratedTrackSpec['scale'] =
     specV2.mood === 'tense' ? 'phrygian' : specV2.mood === 'kinetic' || specV2.mood === 'mystic' ? 'dorian' : 'pentatonic';
   const bgmTrack = generateMusicTrack(combinedSeed, scale, specV2.bpm, mergedTraits.modelId, specV2.mood);
+  const racingPrototype = matchedGenre.id === 'racing';
+  const levelQuests = racingPrototype
+    ? [
+        { level: 1 as const, title: `${title}: Sprint`, objective: 'Complete the three-lane sprint, avoid road hazards, and cross the finish gate.' },
+        { level: 2 as const, title: `${title}: Checkpoint Run`, objective: 'Pass each checkpoint while avoiding denser traffic and lane obstacles.' },
+        { level: 3 as const, title: `${title}: Final Lap`, objective: 'Complete the final high-speed obstacle sequence and reach the finish gate.' },
+      ]
+    : [
+        { level: 1 as const, title: `${title}: Awaken`, objective: `Use ${mergedTraits.skillStyle.replace('_', ' ')} and complete the opening objective.` },
+        { level: 2 as const, title: `${title}: Surge`, objective: 'Complete the second-stage objective and navigate its challenge.' },
+        { level: 3 as const, title: `${title}: Finale`, objective: `Complete the final challenge with ${behaviorCfg.label} behavior and reach the exit.` },
+      ];
+  const prefabs = racingPrototype
+    ? [
+        { name: 'Racer_Avatar', role: 'Mode-7 three-lane runner player representation', triCount: 96, collider: 'Lane AABB' },
+        { name: 'Road_Hazard', role: 'Traffic / obstacle marker with bounded lane collision', triCount: 24, collider: 'Lane AABB' },
+        { name: 'Track_Gate', role: 'Checkpoint and finish marker', triCount: 12, collider: 'Trigger AABB' },
+      ]
+    : [
+        { name: `Hero_${mergedTraits.hairStyle}`, role: `${moveCfg.label} + ${mergedTraits.skillStyle}`, triCount: meshBudgetChar, collider: 'Box 28x44' },
+        { name: `Enemy_${mergedTraits.behaviorStyle}`, role: '15Hz AI + Telegraph + Attack Token', triCount: 72, collider: 'Circle r=16' },
+        { name: 'Environment_Box_Prop', role: 'Instanced crate/pillar + Blob shadow', triCount: propBoxTris, collider: 'Static AABB' },
+      ];
+  const rules = racingPrototype
+    ? []
+    : [
+        { condition: 'ON_SHARD_COLLECT' as const, action: 'ADD_SCORE_25' as const },
+        { condition: 'ON_LOW_HP' as const, action: 'HEAL_15' as const },
+        { condition: 'ON_SWITCH_ALL' as const, action: 'OPEN_GATE' as const },
+      ];
 
   return {
     seed: combinedSeed,
@@ -1613,21 +1643,9 @@ export function generateCompleteGameBlueprint(
     styleId: mergedTraits.artStyleId,
     speedMul: Number((matchedGenre.speedMul * moveCfg.speedMult).toFixed(2)),
     gravityMul: Number((matchedGenre.gravityMul * moveCfg.gravityMult).toFixed(2)),
-    levelQuests: [
-      { level: 1, title: `${title}: Awaken`, objective: `Use ${mergedTraits.skillStyle.replace('_', ' ')} & collect 2 Shards.` },
-      { level: 2, title: `${title}: Surge`, objective: 'Trigger 2 Floor Switches & gather 3 Shards.' },
-      { level: 3, title: `${title}: Finale`, objective: `Outplay ${behaviorCfg.label} Boss Kala & unlock Sanctum Gate.` },
-    ],
-    prefabs: [
-      { name: `Hero_${mergedTraits.hairStyle}`, role: `${moveCfg.label} + ${mergedTraits.skillStyle}`, triCount: meshBudgetChar, collider: 'Box 28x44' },
-      { name: `Enemy_${mergedTraits.behaviorStyle}`, role: '15Hz AI + Telegraph + Attack Token', triCount: 72, collider: 'Circle r=16' },
-      { name: 'Environment_Box_Prop', role: 'Instanced crate/pillar + Blob shadow', triCount: propBoxTris, collider: 'Static AABB' },
-    ],
-    rules: [
-      { condition: 'ON_SHARD_COLLECT', action: 'ADD_SCORE_25' },
-      { condition: 'ON_LOW_HP', action: 'HEAL_15' },
-      { condition: 'ON_SWITCH_ALL', action: 'OPEN_GATE' },
-    ],
+    levelQuests,
+    prefabs,
+    rules,
     bytecodeScript: `SET ${combinedSeed % 50}\nADD 15\nSAY 1\nSPAWN 2\nPLAY 1\nEND`,
     repoStack: matchingRepos.length > 0 ? matchingRepos : ['axmolengine/axmol', 'mcp-game-deck/mcp-game-deck'],
     budgetReport: {
