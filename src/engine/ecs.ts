@@ -77,7 +77,7 @@ export class SoAWorld {
   }
 
   stepKinematics(dt: number): void {
-    const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(10, dt)) : 0;
+    const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.05, dt)) : 0;
     for (let i = 0; i < this.activeCount; i++) {
       const id = this.activeDense[i];
       const x = Number.isFinite(this.x[id]) ? this.x[id] : 0;
@@ -127,7 +127,7 @@ export class ParticlePool {
   }
 
   step(dt: number): number {
-    const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.05, dt)) : 0;
+    const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(10, dt)) : 0;
     let alive = 0;
     for (let i = 0; i < MAX_PARTICLES; i++) {
       if (this.active[i] === 0) continue;
