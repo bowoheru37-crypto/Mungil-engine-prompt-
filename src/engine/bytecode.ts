@@ -26,45 +26,71 @@ export interface VmRunResult {
   registers: number[];
   logs: string[];
   halted: boolean;
+  error?: string;
 }
 
+export const MAX_BYTECODE_SOURCE_CHARS = 16_384;
+export const MAX_BYTECODE_INSTRUCTIONS = 4_096;
+export const MAX_VM_STEPS = 4_096;
+export const MAX_VM_LOGS = 64;
+
 /**
- * Compiles Mungil Engine DSL lines into 16-bit packed instructions:
- * bits 15..10 = 6-bit opcode, bits 9..0 = signed/unsigned 10-bit operand.
+ * Compiles Mungil Engine DSL lines into bounded 16-bit packed instructions.
+ * Operands are unsigned 10-bit values; malformed values are rejected, not wrapped.
  */
 export function compileBytecode(source: string): CompiledBytecode {
-  const lines = source.split(/\r?\n/);
-  const packed: number[] = [];
   const errors: string[] = [];
+  const packed: number[] = [];
+  if (source.length > MAX_BYTECODE_SOURCE_CHARS) {
+    return {
+      instructions: Int16Array.of((OPCODES.END << 10) | 0),
+      linesCompiled: 1,
+      errors: [`Source exceeds ${MAX_BYTECODE_SOURCE_CHARS} characters.`],
+    };
+  }
 
-  lines.forEach((raw, idx) => {
-    const clean = raw.replace(/#.*$/, '').trim();
-    if (!clean) return;
+  const lines = source.split(/\r?\n/);
+  for (let idx = 0; idx < lines.length; idx++) {
+    const clean = lines[idx].replace(/#.*$/, '').trim();
+    if (!clean) continue;
+    if (packed.length >= MAX_BYTECODE_INSTRUCTIONS) {
+      errors.push(`Instruction count exceeds ${MAX_BYTECODE_INSTRUCTIONS}.`);
+      break;
+    }
     const tokens = clean.split(/\s+/);
     const opName = tokens[0]?.toUpperCase() ?? '';
     const op = OPCODES[opName];
     if (op === undefined) {
-      errors.push(`Line ${idx + 1}: unknown opcode "${tokens[0]}"`);
-      return;
+      errors.push(`Line ${idx + 1}: unknown opcode "${tokens[0]}".`);
+      continue;
     }
-    const arg = Number.parseInt(tokens[1] ?? '0', 10);
-    const safeArg = Number.isFinite(arg) ? (arg & 0x3ff) : 0;
-    packed.push(((op & 0x3f) << 10) | safeArg);
-  });
-
-  if (packed.length === 0) {
-    packed.push((OPCODES.END << 10) | 0);
+    if (tokens.length > 2) {
+      errors.push(`Line ${idx + 1}: expected one opcode and at most one operand.`);
+      continue;
+    }
+    const arg = Number(tokens[1] ?? '0');
+    if (!Number.isInteger(arg) || arg < 0 || arg > 0x3ff) {
+      errors.push(`Line ${idx + 1}: operand must be an integer from 0 to 1023.`);
+      continue;
+    }
+    packed.push(((op & 0x3f) << 10) | arg);
   }
 
-  return {
-    instructions: Int16Array.from(packed),
-    linesCompiled: packed.length,
-    errors,
-  };
+  if (packed.length === 0) packed.push((OPCODES.END << 10) | 0);
+  for (let i = 0; i < packed.length; i++) {
+    const op = (packed[i] >>> 10) & 0x3f;
+    const arg = packed[i] & 0x3ff;
+    if ((op === OPCODES.JMP || op === OPCODES.JZ) && arg >= packed.length) {
+      errors.push(`Instruction ${i}: jump target ${arg} is outside the ${packed.length}-instruction program.`);
+    }
+  }
+
+  return { instructions: Int16Array.from(packed), linesCompiled: packed.length, errors };
 }
 
 /**
- * Deterministic 16-bit bytecode VM with fixed Int32Array registers & max-step guard.
+ * Deterministic VM with fixed registers, bounded program size, step budget and log budget.
+ * Invalid jumps/opcodes halt safely; no target is silently clamped to another instruction.
  */
 export function runBytecodeVm(instructions: Int16Array, maxSteps = 256): VmRunResult {
   const regs = new Int32Array(16);
@@ -73,8 +99,22 @@ export function runBytecodeVm(instructions: Int16Array, maxSteps = 256): VmRunRe
   let cmpFlag = 0;
   let steps = 0;
   let halted = false;
+  let error: string | undefined;
+  const stepLimit = Number.isFinite(maxSteps)
+    ? Math.max(0, Math.min(MAX_VM_STEPS, Math.floor(maxSteps)))
+    : 256;
+  const pushLog = (message: string): void => {
+    if (logs.length < MAX_VM_LOGS) logs.push(message);
+  };
 
-  while (pc >= 0 && pc < instructions.length && steps < maxSteps) {
+  if (instructions.length === 0) {
+    return { steps: 0, registers: [0, 0, 0, 0], logs, halted: true, error: 'Program is empty.' };
+  }
+  if (instructions.length > MAX_BYTECODE_INSTRUCTIONS) {
+    return { steps: 0, registers: [0, 0, 0, 0], logs, halted: true, error: 'Program exceeds the instruction limit.' };
+  }
+
+  while (pc >= 0 && pc < instructions.length && steps < stepLimit) {
     const word = instructions[pc] & 0xffff;
     const op = (word >>> 10) & 0x3f;
     const arg = word & 0x3ff;
@@ -83,51 +123,72 @@ export function runBytecodeVm(instructions: Int16Array, maxSteps = 256): VmRunRe
 
     switch (op) {
       case OPCODES.SAY:
-        logs.push(`SAY#${arg}: Dialog frame triggered`);
+        pushLog(`SAY#${arg}: Dialog frame triggered`);
         break;
       case OPCODES.CHOICE:
-        logs.push(`CHOICE#${arg}: Branch A/B active`);
+        pushLog(`CHOICE#${arg}: Branch A/B active`);
         break;
       case OPCODES.SET:
         regs[0] = arg;
-        logs.push(`SET r0=${arg}`);
+        pushLog(`SET r0=${arg}`);
         break;
       case OPCODES.ADD:
         regs[0] += arg;
-        logs.push(`ADD r0+=${arg} -> ${regs[0]}`);
+        pushLog(`ADD r0+=${arg} -> ${regs[0]}`);
         break;
       case OPCODES.CMP:
         cmpFlag = regs[0] === arg ? 0 : regs[0] < arg ? -1 : 1;
         break;
       case OPCODES.JMP:
-        pc = Math.max(0, Math.min(instructions.length - 1, arg));
+        if (arg >= instructions.length) {
+          error = `Invalid JMP target ${arg}.`;
+          halted = true;
+          pc = instructions.length;
+        } else {
+          pc = arg;
+        }
         break;
       case OPCODES.JZ:
-        if (cmpFlag === 0) pc = Math.max(0, Math.min(instructions.length - 1, arg));
+        if (cmpFlag === 0) {
+          if (arg >= instructions.length) {
+            error = `Invalid JZ target ${arg}.`;
+            halted = true;
+            pc = instructions.length;
+          } else {
+            pc = arg;
+          }
+        }
         break;
       case OPCODES.SPAWN:
         regs[1] += 1;
-        logs.push(`SPAWN entityType=${arg} (count=${regs[1]})`);
+        pushLog(`SPAWN entityType=${arg} (count=${regs[1]})`);
         break;
       case OPCODES.PLAY:
-        logs.push(`PLAY track=${arg}`);
+        pushLog(`PLAY track=${arg}`);
         break;
       case OPCODES.WAIT:
-        logs.push(`WAIT ${arg} ticks`);
+        pushLog(`WAIT ${arg} ticks`);
         break;
       case OPCODES.END:
+        halted = true;
+        pc = instructions.length;
+        break;
       default:
+        error = `Unknown opcode ${op} at instruction ${pc - 1}.`;
         halted = true;
         pc = instructions.length;
         break;
     }
+    if (halted) break;
   }
 
+  if (!halted && steps >= stepLimit) error = error ?? `Step limit ${stepLimit} reached.`;
   return {
     steps,
     registers: Array.from(regs.slice(0, 4)),
     logs,
     halted,
+    ...(error ? { error } : {}),
   };
 }
 
