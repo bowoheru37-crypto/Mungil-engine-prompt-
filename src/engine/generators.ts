@@ -1598,17 +1598,93 @@ export function generateCompleteGameBlueprint(
     specV2.mood === 'tense' ? 'phrygian' : specV2.mood === 'kinetic' || specV2.mood === 'mystic' ? 'dorian' : 'pentatonic';
   const bgmTrack = generateMusicTrack(combinedSeed, scale, specV2.bpm, mergedTraits.modelId, specV2.mood);
   const racingPrototype = matchedGenre.id === 'racing';
-  const levelQuests = racingPrototype
-    ? [
-        { level: 1 as const, title: `${title}: Sprint`, objective: 'Complete the three-lane sprint, avoid road hazards, and cross the finish gate.' },
-        { level: 2 as const, title: `${title}: Checkpoint Run`, objective: 'Pass each checkpoint while avoiding denser traffic and lane obstacles.' },
-        { level: 3 as const, title: `${title}: Final Lap`, objective: 'Complete the final high-speed obstacle sequence and reach the finish gate.' },
-      ]
-    : [
-        { level: 1 as const, title: `${title}: Awaken`, objective: `Use ${mergedTraits.skillStyle.replace('_', ' ')} and complete the opening objective.` },
-        { level: 2 as const, title: `${title}: Surge`, objective: 'Complete the second-stage objective and navigate its challenge.' },
-        { level: 3 as const, title: `${title}: Finale`, objective: `Complete the final challenge with ${behaviorCfg.label} behavior and reach the exit.` },
-      ];
+  const questProfiles: Record<string, Array<{ name: string; objective: string }>> = {
+    platformer: [
+      { name: 'First Leap', objective: 'Reach the first safe platform and learn the movement controls.' },
+      { name: 'Obstacle Course', objective: 'Cross the obstacle route and reach the checkpoint.' },
+      { name: 'Final Gate', objective: 'Navigate the final platform sequence and reach the exit.' },
+    ],
+    rpg: [
+      { name: 'First Contract', objective: 'Reach the quest marker and complete the opening objective.' },
+      { name: 'Lost Relic', objective: 'Navigate the second area and interact with the required objective.' },
+      { name: 'Final Chapter', objective: 'Complete the final objective and reach the chapter exit.' },
+    ],
+    metroidvania: [
+      { name: 'Sealed Passage', objective: 'Explore the opening route and locate the blocked passage.' },
+      { name: 'New Route', objective: 'Reach the marked ability gate; persistent ability unlocks require a supported runtime.' },
+      { name: 'Ancient Core', objective: 'Reach the final chamber and complete its encounter.' },
+    ],
+    racing: [
+      { name: 'Sprint', objective: 'Complete the three-lane sprint, avoid road hazards, and cross the finish gate.' },
+      { name: 'Checkpoint Run', objective: 'Pass each checkpoint while avoiding denser traffic and lane obstacles.' },
+      { name: 'Final Lap', objective: 'Complete the final high-speed obstacle sequence and reach the finish gate.' },
+    ],
+    shooter: [
+      { name: 'First Contact', objective: 'Clear the opening target wave and reach the next sector.' },
+      { name: 'Crossfire', objective: 'Avoid the incoming attack pattern and clear the second wave.' },
+      { name: 'Final Assault', objective: 'Survive the final wave and complete the stage objective.' },
+    ],
+    bullet_hell: [
+      { name: 'Pattern Trial', objective: 'Read and evade the first projectile pattern.' },
+      { name: 'Spiral Storm', objective: 'Navigate the denser projectile sequence without leaving the safe area.' },
+      { name: 'Final Barrage', objective: 'Survive the final bounded pattern and reach the stage clear state.' },
+    ],
+    roguelike: [
+      { name: 'First Descent', objective: 'Enter the first seeded encounter area and reach its exit.' },
+      { name: 'Risk Room', objective: 'Complete the second encounter; persistent run-state features require a supported runtime.' },
+      { name: 'Final Chamber', objective: 'Complete the final encounter and finish the seeded run.' },
+    ],
+    survival: [
+      { name: 'First Night', objective: 'Reach the first safe point and avoid the opening hazards.' },
+      { name: 'Supply Route', objective: 'Navigate the next area and reach the marked supply objective.' },
+      { name: 'Dawn Hold', objective: 'Survive the final hazard sequence and reach the safe exit.' },
+    ],
+    fighter: [
+      { name: 'Opening Round', objective: 'Learn the attack and defense actions and complete the first round.' },
+      { name: 'Rival Clash', objective: 'Read the opponent pattern and win the second round.' },
+      { name: 'Final Bout', objective: 'Complete the final round and reach the match result.' },
+    ],
+    puzzle: [
+      { name: 'Warm-up', objective: 'Solve the opening board using its stated interaction rule.' },
+      { name: 'Mechanism', objective: 'Solve the multi-step board and activate its required targets.' },
+      { name: 'Final Logic', objective: 'Complete the final puzzle condition and reach the solved state.' },
+    ],
+    visual_novel: [
+      { name: 'Opening Chapter', objective: 'Read the opening scene and reach the first choice.' },
+      { name: 'Branching Choice', objective: 'Select a dialogue option and follow its story branch.' },
+      { name: 'Ending Route', objective: 'Reach the final scene; persistent branching story state requires a supported runtime.' },
+    ],
+    tower_defense: [
+      { name: 'First Wave', objective: 'Place the opening defense and stop the first enemy wave.' },
+      { name: 'Pressure Wave', objective: 'Manage the next wave and protect the objective.' },
+      { name: 'Final Siege', objective: 'Survive the final wave and keep the objective intact.' },
+    ],
+    idle: [
+      { name: 'First Milestone', objective: 'Activate the first producer and reach the initial resource target.' },
+      { name: 'Upgrade Loop', objective: 'Reach the next milestone using the available upgrade action.' },
+      { name: 'Prestige Goal', objective: 'Complete the final milestone; offline progression requires a supported runtime.' },
+    ],
+    rhythm: [
+      { name: 'Warm-up Track', objective: 'Complete the opening beat sequence and establish a score.' },
+      { name: 'Tempo Shift', objective: 'Complete the next chart while maintaining timing accuracy.' },
+      { name: 'Final Chart', objective: 'Finish the final chart and reach the results state.' },
+    ],
+    ai_arena: [
+      { name: 'Team Trial', objective: 'Complete the first local arena encounter.' },
+      { name: 'Arena Escalation', objective: 'Survive the next local wave and reach the checkpoint.' },
+      { name: 'Final Wave', objective: 'Complete the final local arena challenge; online co-op is not connected.' },
+    ],
+  };
+  const defaultQuestProfile = [
+    { name: 'Opening', objective: `Use ${mergedTraits.skillStyle.replace('_', ' ')} and complete the opening objective.` },
+    { name: 'Challenge', objective: 'Complete the second-stage objective and navigate its challenge.' },
+    { name: 'Finale', objective: `Complete the final challenge with ${behaviorCfg.label} behavior and reach the exit.` },
+  ];
+  const levelQuests = (questProfiles[matchedGenre.id] ?? defaultQuestProfile).map((quest, index) => ({
+    level: (index + 1) as 1 | 2 | 3,
+    title: `${title}: ${quest.name}`,
+    objective: quest.objective,
+  }));
   const prefabs = racingPrototype
     ? [
         { name: 'Racer_Avatar', role: 'Mode-7 three-lane runner player representation', triCount: 96, collider: 'Lane AABB' },
