@@ -1283,6 +1283,10 @@ export interface AutoOptimizationReport {
   withinItelA70Budget: boolean;
   optimizationScore: number;
   passesApplied: string[];
+  measurementStatus?: 'not_measured' | 'estimated' | 'measured';
+  metricsAreEstimates?: boolean;
+  staticHotPathAudit?: boolean;
+  notes?: string[];
 }
 
 export interface GeneratedGddPlan {
