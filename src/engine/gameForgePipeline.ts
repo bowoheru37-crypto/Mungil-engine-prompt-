@@ -487,6 +487,90 @@ export function compileGddAndSystemsPlan(
           pacing: 'Difficulty increases through rule combinations, not frame-rate-dependent timing.',
           sfx: ['Selection', 'Valid / invalid action', 'Puzzle solved'],
         };
+      case 'rpg':
+        return {
+          loop: 'Explore the area → inspect the quest objective → interact with available characters or objects → complete the chapter goal → reach the exit.',
+          mechanics: ['Top-down exploration and quest objective planning', 'Dialogue, inventory and persistent quest flags are not fully connected in the current starter', 'Objective and exit-state tracking'],
+          hazards: [['Opening quest challenge'], ['Quest-route obstacle'], ['Final chapter challenge']],
+          hud: ['Quest objective', 'Health / status', 'Interaction prompt', 'Area progress'],
+          keyboard: ['WASD / Arrows: move', 'E / Enter: interact', 'J: primary action', 'P / Esc: pause'],
+          touch: 'Virtual movement pad with a large contextual interact/action button.',
+          ai: [`Behavior profile: ${behaviorCfg.label}`, 'Bounded enemy update cadence', 'Quest/NPC decision trees are planning-only until implemented'],
+          pacing: 'Quest stages progress through explicit objectives; persistent quest graph is not yet implemented.',
+          sfx: ['Interaction confirm', 'Objective update', 'Encounter feedback'],
+        };
+      case 'metroidvania':
+        return {
+          loop: 'Explore interconnected rooms → discover traversal obstacles → locate ability-gated passages → revisit routes → reach the area objective.',
+          mechanics: ['Interconnected route and exploration planning', 'Ability-gated backtracking is not connected to persistent unlock state', 'Checkpoint and exit objective'],
+          hazards: [['Traversal tutorial'], ['Ability-gate obstacle'], ['Final route challenge']],
+          hud: ['Area map / direction', 'Health', 'Ability state', 'Checkpoint'],
+          keyboard: ['WASD / Arrows: move', 'Space: jump', 'J: primary action', 'P / Esc: pause'],
+          touch: 'Floating movement pad with jump and action buttons; layout is configurable.',
+          ai: [`Enemy profile: ${behaviorCfg.label}`, 'Bounded actor count and update cadence'],
+          pacing: 'Route difficulty escalates; persistent ability unlocks and room transitions remain unsupported.',
+          sfx: ['Jump / ability cue', 'Gate feedback', 'Checkpoint / exit'],
+        };
+      case 'roguelike':
+        return {
+          loop: 'Start a seeded run → explore an encounter room → manage health and resources → clear the room → advance to the next challenge.',
+          mechanics: ['Seeded run identity and replay metadata', 'Room generation, loot tables, permadeath and persistent meta-progression are not fully implemented', 'Bounded encounter and completion state'],
+          hazards: [['Opening encounter'], ['Risk/reward room'], ['Final encounter']],
+          hud: ['Health / resources', 'Run seed / stage', 'Inventory request (not connected)', 'Objective'],
+          keyboard: ['WASD / Arrows: move', 'J: primary action', 'K: secondary action', 'P / Esc: pause'],
+          touch: 'Virtual movement pad with contextual action controls.',
+          ai: [`Enemy profile: ${behaviorCfg.label}`, 'Bounded actor/projectile counts', 'Deterministic seed is retained for replay'],
+          pacing: 'Encounter density must remain within the device-tier entity budget.',
+          sfx: ['Action / hit', 'Pickup / reward', 'Room clear'],
+        };
+      case 'survival':
+        return {
+          loop: 'Explore a bounded area → avoid threats → secure the current objective → preserve health/resources → reach the safe point.',
+          mechanics: ['Health and hazard avoidance', 'Hunger, thirst, crafting and long-term resource simulation are not connected', 'Safe-point objective and stage completion'],
+          hazards: [['Initial threat'], ['Resource-route hazard'], ['Final survival sequence']],
+          hud: ['Health', 'Objective / timer where requested', 'Resource placeholders only when implemented', 'Safe-point indicator'],
+          keyboard: ['WASD / Arrows: move', 'J: primary action', 'E: interact', 'P / Esc: pause'],
+          touch: 'Virtual movement pad with contextual interaction/action controls.',
+          ai: [`Threat profile: ${behaviorCfg.label}`, 'Bounded spawn queue and actor count'],
+          pacing: 'Threat escalation is bounded; persistent world simulation is not implemented.',
+          sfx: ['Threat cue', 'Damage / recovery', 'Safe-point completion'],
+        };
+      case 'idle':
+        return {
+          loop: 'Activate a producer → earn a resource → purchase an upgrade → increase production → reach the next milestone.',
+          mechanics: ['Click/tap resource action', 'Upgrade cost and production-rate planning', 'Offline progress and persistent economy are not connected'],
+          hazards: [['First resource target'], ['Upgrade milestone'], ['Final milestone']],
+          hud: ['Primary resource', 'Production rate', 'Upgrade cost', 'Milestone progress'],
+          keyboard: ['Enter / Space: activate', '1–3: upgrade slot where supported', 'P / Esc: pause'],
+          touch: 'Large tap targets for the primary action and upgrade slots.',
+          ai: ['No combat AI required', 'Economy ticks must be bounded and independent from render FPS'],
+          pacing: 'Progression should be event/time-based and persisted; offline progress is not implemented.',
+          sfx: ['Resource gain', 'Upgrade purchase', 'Milestone completion'],
+        };
+      case 'ai_arena':
+        return {
+          loop: 'Enter a local arena → coordinate with supported local actors → avoid hazards → complete the wave objective → advance to the next round.',
+          mechanics: ['Local arena encounter planning', 'AI companion coordination is limited by current runtime support', 'Online co-op and multiplayer authority are not connected'],
+          hazards: [['Arena warm-up'], ['Mixed local encounter'], ['Final arena wave']],
+          hud: ['Player status', 'Wave / objective', 'Companion status where available', 'Score'],
+          keyboard: ['WASD / Arrows: move', 'J: primary action', 'K: secondary action', 'P / Esc: pause'],
+          touch: 'Virtual movement pad with separated primary/secondary action buttons.',
+          ai: [`Behavior profile: ${behaviorCfg.label}`, 'AI work capped at the configured simulation tick', 'No online peer is treated as trusted authority'],
+          pacing: 'Local wave pacing with bounded entity counts; network play remains disabled.',
+          sfx: ['Arena start', 'Action / hit', 'Wave clear'],
+        };
+      case 'platformer':
+        return {
+          loop: 'Move through the platform route → jump across gaps → avoid hazards → collect only requested objectives → reach the exit.',
+          mechanics: ['Platform movement and jump physics', 'Ground/air collision and hazard handling', 'Objective and exit-state tracking'],
+          hazards: [['Opening jump sequence'], ['Moving / static obstacles'], ['Final platform challenge']],
+          hud: ['Health / lives', 'Score / objective', 'Checkpoint', 'Touch movement and jump'],
+          keyboard: ['A / D or Arrows: move', 'Space / W / Up: jump', 'J: primary action', 'P / Esc: pause'],
+          touch: 'Large directional and jump/action controls with pointer-cancel recovery.',
+          ai: [`Enemy profile: ${behaviorCfg.label}`, 'Bounded actor count and fixed AI tick'],
+          pacing: 'Platform spacing and hazard density increase within the scene budget.',
+          sfx: ['Jump / land', 'Objective pickup', 'Damage / stage clear'],
+        };
       default:
         return {
           loop: `Explore the ${primaryDimension} play space → use ${moveCfg.label} and ${skillCfg.label} → complete the ${bp.genreId} objective → progress to the next stage.`,
