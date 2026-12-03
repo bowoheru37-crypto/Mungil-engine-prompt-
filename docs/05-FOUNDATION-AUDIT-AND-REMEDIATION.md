@@ -23,8 +23,10 @@ This pass corrects a set of high-impact mismatches and adds an executable verifi
    - Removed broad `iso` → RPG and `ai` → AI Arena collisions. An isometric puzzle prompt now remains a puzzle prompt.
 
 3. **GDD/runtime fidelity**
-   - GDD output is now genre-aware for racing, rhythm, fighter, shooter/bullet-hell, tower-defense, visual-novel and puzzle paths.
+   - GDD output is now genre-aware for every catalogued genre family, with explicit runtime-capability warnings for mechanics that remain planning-only.
+   - Unsupported genre prompts now carry a fallback warning instead of silently presenting the platformer default as a confirmed genre match.
    - Camera perspective no longer implies a production 3D renderer.
+   - Synthetic draw-call reductions, mesh decimation, RAM clamps and zero-GC verification claims were removed from the optimization report. Metrics remain estimates until measured.
    - The current racing template is described truthfully as a **2.5D three-lane Mode-7 runner prototype**. It is not represented as a car simulator.
    - Racing blueprints no longer inherit Light Shards, floor switches, boss-fight rules or fabricated vehicle-dynamics claims.
 
@@ -119,11 +121,11 @@ These are technical discovery sources, not blanket permission to copy their code
 
 **CI verified on the feature branch**
 
-- Latest source commit tested: `a944f2c0b03eed067ac5a167a25e4c0b02ac67d5`.
+- Latest fully verified source commit before the current performance-report correction: `a944f2c0b03eed067ac5a167a25e4c0b02ac67d5`.
 - GitHub Actions run: https://github.com/bowoheru37-crypto/Mungil-engine-prompt-/actions/runs/47014550608 — **success**.
 - Locked dependency installation (`npm ci`): PASS.
 - TypeScript validation (`npm run lint`): PASS.
-- Engine + prompt tests: **47/47 PASS**.
+- Engine + prompt tests: **47/47 PASS** on the verified commit above; performance-report and fallback-warning regression tests are added afterward and await the next CI run.
 - Production web build: PASS. Main JavaScript bundle: 657.38 kB minified / 194.29 kB gzip.
 - Not run: browser/Playwright end-to-end tests, server security penetration tests, real mobile browser/WebView profiling, thermal/battery tests and physical itel device verification.
 
