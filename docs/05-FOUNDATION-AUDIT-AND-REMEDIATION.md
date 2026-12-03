@@ -150,8 +150,8 @@ The Library's latest documented editable working source remains RUN45, a reconst
 ## Latest follow-up verification — 3 December 2026
 
 - Palette theme parser regression suite was added to CI.
-- Latest verified commit at this checkpoint: `35ab81edcdad91a3fdc514ba7cac9633f94a1a71`.
-- GitHub Actions run: https://github.com/bowoheru37-crypto/Mungil-engine-prompt-/actions/runs/47035228682 — **success**.
-- TypeScript validation: PASS; engine and prompt tests: **60/60 PASS**; production dependency audit: PASS; production web build: PASS.
-- The subsequent OAuth-timeout and full-dependency-audit changes are newer than that verified commit and require their own CI result before they can be called verified.
+- Latest code verification checkpoint: `9d72991b58d45bfb6e956dd20a7d9a387934534e`.
+- GitHub Actions run: https://github.com/bowoheru37-crypto/Mungil-engine-prompt-/actions/runs/47035460300 — **success**.
+- `npm ci`: PASS; production dependency audit: PASS; full dependency audit (including development dependencies): PASS; TypeScript validation: PASS; engine and prompt tests: **60/60 PASS**; production web build: PASS.
+- OAuth timeout hardening, palette keyword regression coverage and full dependency-tree auditing are included in that verified commit.
 - Browser E2E, penetration testing, physical Android/WebView profiling and thermal/battery testing remain release gates.
