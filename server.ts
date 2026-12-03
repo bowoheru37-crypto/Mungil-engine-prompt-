@@ -757,7 +757,7 @@ Return a concise JSON spec for title, refinedPrompt (with action verbs like jala
     }
 
     const session = getActiveGitHubSession(req);
-    const serverToken = session?.token || process.env.GITHUB_TOKEN?.trim() || '';
+    const serverToken = session?.token || (process.env.GITHUB_ALLOW_SERVER_TOKEN_PUSH === 'true' ? process.env.GITHUB_TOKEN?.trim() || '' : '');
     const body = (req.body ?? {}) as {
       repo?: string;
       branch?: string;
