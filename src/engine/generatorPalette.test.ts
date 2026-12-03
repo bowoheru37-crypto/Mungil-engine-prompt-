@@ -7,7 +7,8 @@ test('palette themes match complete words and do not collide with substrings', (
   assert.equal(getPromptPaletteTheme('heroes of the astral realm'), null);
   assert.equal(getPromptPaletteTheme('rapid kunai movement'), null);
   assert.equal(getPromptPaletteTheme('an ice guardian'), 'ice');
-  assert.equal(getPromptPaletteTheme('es'), 'ice');
+  assert.equal(getPromptPaletteTheme('es'), null);
+  assert.equal(getPromptPaletteTheme('api unggun'), 'fire');
   assert.equal(getPromptPaletteTheme('API-themed fire mage'), 'fire');
   assert.equal(getPromptPaletteTheme('emerald forest guardian'), 'forest');
   assert.equal(getPromptPaletteTheme('obsidian shadow knight'), 'void');
