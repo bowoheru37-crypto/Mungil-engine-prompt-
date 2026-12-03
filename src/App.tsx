@@ -1,6 +1,6 @@
 import { lazy, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { LandingPage } from './components/LandingPage';
+const LandingPage = lazy(() => import('./components/LandingPage').then((module) => ({ default: module.LandingPage })));
 import { LoadingScreen } from './components/LoadingScreen';
 import { OfflineToast } from './components/OfflineToast';
 const StudioWorkspace = lazy(() => import('./components/StudioWorkspace').then((module) => ({ default: module.StudioWorkspace })));
