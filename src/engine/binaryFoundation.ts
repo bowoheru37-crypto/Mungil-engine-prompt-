@@ -90,11 +90,19 @@ export function createXorshift32(
   };
 }
 
+function assertBinaryRange(bytes: Uint8Array, offset: number, size: number, operation: string): void {
+  if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(size) || size < 0 || offset > bytes.length - size) {
+    throw new RangeError(`${operation}: byte range [${offset}, ${offset + size}) exceeds buffer length ${bytes.length}.`);
+  }
+}
+
 export function readU16LE(b: Uint8Array, o: number): number {
+  assertBinaryRange(b, o, 2, 'readU16LE');
   return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8);
 }
 
 export function readI32LE(b: Uint8Array, o: number): number {
+  assertBinaryRange(b, o, 4, 'readI32LE');
   return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8) | ((b[o + 2] & 0xff) << 16) | ((b[o + 3] & 0xff) << 24);
 }
 
@@ -103,11 +111,13 @@ export function readU32LE(b: Uint8Array, o: number): number {
 }
 
 export function writeU16LE(b: Uint8Array, o: number, v: number): void {
+  assertBinaryRange(b, o, 2, 'writeU16LE');
   b[o] = v & 0xff;
   b[o + 1] = (v >>> 8) & 0xff;
 }
 
 export function writeI32LE(b: Uint8Array, o: number, v: number): void {
+  assertBinaryRange(b, o, 4, 'writeI32LE');
   b[o] = v & 0xff;
   b[o + 1] = (v >>> 8) & 0xff;
   b[o + 2] = (v >>> 16) & 0xff;
@@ -124,6 +134,7 @@ export function readF32LE(b: Uint8Array, o: number): number {
 }
 
 export function writeF32LE(b: Uint8Array, o: number, v: number): void {
+  assertBinaryRange(b, o, 4, 'writeF32LE');
   F32_SCRATCH_VIEW.setFloat32(0, v, true);
   writeU32LE(b, o, F32_SCRATCH_VIEW.getUint32(0, true));
 }
