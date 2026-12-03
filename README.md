@@ -91,3 +91,9 @@ src/engine/
 The current browser gameplay path is Canvas 2D with selected pseudo-3D / Mode-7 presentation. The racing template is currently a three-lane runner prototype, not a vehicle-driving simulator; a production perspective-3D renderer, vehicle dynamics, garage vehicle assets and online racing service are not connected. GDD output now reports these limits rather than inventing vehicle physics or a true 3D renderer.
 
 Default generation uses fresh session-scoped seeds; passing the same explicit seed remains the deterministic replay path. The parser prioritizes specific genre terms so words such as "isometric" do not override an explicit puzzle or racing request.
+
+
+### Engineering audit and reference map
+
+- [Foundation audit and remediation gates](docs/05-FOUNDATION-AUDIT-AND-REMEDIATION.md)
+- [Browser-game, graphics, assets, physics and AI knowledge map](docs/06-KNOWLEDGE-BASE-MAP.md)
