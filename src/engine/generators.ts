@@ -149,7 +149,7 @@ interface HarmonizedPalette {
  * This avoids substring collisions such as "es" inside "heroes" or "api" inside "rapid".
  */
 export function getPromptPaletteTheme(prompt: string): 'fire' | 'ice' | 'forest' | 'void' | null {
-  const text = prompt.toLocaleLowerCase();
+  const text = prompt.toLowerCase();
   const has = (pattern: RegExp) => pattern.test(text);
   if (has(/(^|[^\\p{L}\\p{N}_])(?:fire|api|crimson)(?=$|[^\\p{L}\\p{N}_])/u)) return 'fire';
   if (has(/(^|[^\\p{L}\\p{N}_])(?:ice|es|frost)(?=$|[^\\p{L}\\p{N}_])/u)) return 'ice';
