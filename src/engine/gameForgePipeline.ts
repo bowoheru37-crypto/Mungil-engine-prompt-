@@ -325,58 +325,56 @@ export function optimizeGeneratedGameBundle(
   const atlasStats = gameAtlasManager.warmupStyle(styleId);
   const pipelineBudget = measurePipelineBudget();
 
-  const rawDrawCalls = Math.max(bp.budgetReport.drawCallsEst, 32);
-  const afterDrawCalls = Math.min(26, Math.max(12, Math.round(rawDrawCalls * 0.62)));
-
-  const rawHeroTris = bp.prefabs.reduce((sum, p) => sum + p.triCount, 0) + 640;
-  const clampedPrefabs = bp.prefabs.map((p, idx) => ({
-    ...p,
-    triCount:
-      idx === 0
-        ? Math.min(SPACE3D_CONSTANTS.CHAR_TRIS_LIMIT, Math.max(96, Math.round(p.triCount)))
-        : Math.min(240, p.triCount),
-  }));
-  const afterHeroTris = clampedPrefabs.reduce((sum, p) => sum + p.triCount, 0);
-
-  const passesApplied = [
-    `PAK1 Indexed RLE Atlas (${atlasStats.compressionRatioPct}% compressed, ${atlasStats.atlasWidth}x${atlasStats.atlasHeight})`,
-    `SRP/Static Batching: Draw calls ${rawDrawCalls} -> ${afterDrawCalls} (<= 35 A70 limit)`,
-    `Mesh Decimation & LOD Guard: Tris ${rawHeroTris} -> ${afterHeroTris} (<= 800 Hero A70 limit)`,
-    `Zero-GC SoA TypedArray Pool & 15Hz Throttled AI Tick verified`,
-  ];
-
-  const withinItelA70Budget = afterDrawCalls <= 35 && afterHeroTris <= 800 && pipelineBudget.zeroGcCompliant;
-  const optimizationScore = Math.min(
-    99,
-    Math.round(84 + (atlasStats.compressionRatioPct > 25 ? 8 : 4) + (withinItelA70Budget ? 7 : 0))
+  // Preserve estimates. The current Canvas renderer does not perform GPU batching,
+  // mesh decimation or physical-device memory measurement in this function.
+  const estimatedDrawCalls = Number.isFinite(bp.budgetReport.drawCallsEst)
+    ? Math.max(0, Math.round(bp.budgetReport.drawCallsEst))
+    : 0;
+  const estimatedHeroTris = bp.prefabs.reduce(
+    (sum, prefab) => sum + (Number.isFinite(prefab.triCount) ? Math.max(0, prefab.triCount) : 0),
+    0
   );
+  const preservedPrefabs = bp.prefabs.map((prefab) => ({ ...prefab }));
+  const notes = [
+    'Draw calls, triangle counts and RAM are blueprint estimates, not renderer/device measurements.',
+    'No SRP batching, GPU draw-call reduction or mesh decimation is performed by this planning function.',
+    'A physical low-end Android/WebView benchmark is required before marking the itel A70 budget as passed.',
+    'The static hot-path audit is a source-level heuristic and does not prove zero runtime garbage collection.',
+  ];
 
   const optimizedBlueprint: GeneratedGameBlueprintSpec = {
     ...bp,
-    prefabs: clampedPrefabs,
+    prefabs: preservedPrefabs,
     budgetReport: {
       ...bp.budgetReport,
       targetFps: 30,
-      drawCallsEst: afterDrawCalls,
-      trisEst: afterHeroTris,
-      ramMbEst: Math.min(24, bp.budgetReport.ramMbEst),
-      passesA70: withinItelA70Budget,
+      drawCallsEst: estimatedDrawCalls,
+      trisEst: estimatedHeroTris,
+      ramMbEst: bp.budgetReport.ramMbEst,
+      passesA70: false,
     },
   };
 
   return {
     optimizedBlueprint,
     report: {
-      beforeDrawCalls: rawDrawCalls,
-      afterDrawCalls,
-      beforeHeroTris: rawHeroTris,
-      afterHeroTris,
+      beforeDrawCalls: estimatedDrawCalls,
+      afterDrawCalls: estimatedDrawCalls,
+      beforeHeroTris: estimatedHeroTris,
+      afterHeroTris: estimatedHeroTris,
       atlasMaxPx: Math.max(atlasStats.atlasWidth, atlasStats.atlasHeight),
       pakCompressionPct: atlasStats.compressionRatioPct,
-      zeroGcVerified: pipelineBudget.zeroGcCompliant,
-      withinItelA70Budget,
-      optimizationScore,
-      passesApplied,
+      zeroGcVerified: false,
+      withinItelA70Budget: false,
+      optimizationScore: 0,
+      passesApplied: [
+        `PAK1 indexed RLE atlas warmed: ${atlasStats.compressionRatioPct}% compression metadata.`,
+        'Blueprint estimates preserved without claiming unmeasured renderer optimizations.',
+      ],
+      measurementStatus: 'not_measured',
+      metricsAreEstimates: true,
+      staticHotPathAudit: pipelineBudget.zeroGcCompliant,
+      notes,
     },
   };
 }
