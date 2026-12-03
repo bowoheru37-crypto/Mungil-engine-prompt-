@@ -1698,6 +1698,13 @@ export function GameShell({
                       GDD: {activeGdd.primaryDimension} · {activeGdd.optimization.afterDrawCalls} DC est · {activeGdd.optimization.afterHeroTris} tris est · Performance {activeGdd.optimization.measurementStatus === 'measured' ? `${activeGdd.optimization.optimizationScore}%` : 'not measured'}
                     </div>
                   )}
+                  {activeGdd.warnings?.length ? (
+                    <div role="status" className="mt-1 space-y-1 rounded-lg border border-amber-400/30 bg-amber-500/10 px-2 py-2 text-[10px] leading-relaxed text-amber-100">
+                      {activeGdd.warnings.slice(0, 4).map((warning, index) => (
+                        <p key={index}>{warning}</p>
+                      ))}
+                    </div>
+                  ) : null}
                   {onPublishToPublic && (
                     <button
                       type="button"
