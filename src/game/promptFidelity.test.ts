@@ -52,6 +52,17 @@ test('every supported genre receives a non-generic GDD loop and three named obje
   }
 });
 
+test('unsupported online and rendered-media requests are disclosed in the generated GDD', () => {
+  const forged = forgeCompleteGamePackage(
+    9876,
+    '3D racing game with online multiplayer, cinematic video cutscenes and voice narration',
+    DEFAULT_PROMPT_TRAITS
+  );
+  assert.ok(forged.gdd.warnings?.some((warning) => warning.includes('Online multiplayer is not connected')));
+  assert.ok(forged.gdd.warnings?.some((warning) => warning.includes('Video output is currently')));
+  assert.ok(forged.gdd.warnings?.some((warning) => warning.includes('Voice/dubbing output is a plan only')));
+});
+
 test('unrecognized genres are flagged as fallback instead of silently claiming prompt fidelity', () => {
   const prompt = 'A peaceful city builder with farms, roads and resource management';
   const intent = parseGamePromptIntentV2(prompt);
