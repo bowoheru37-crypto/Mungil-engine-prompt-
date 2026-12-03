@@ -1,6 +1,5 @@
 import { lazy, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { GameShell } from './components/GameShell';
 import { LandingPage } from './components/LandingPage';
 import { LoadingScreen } from './components/LoadingScreen';
 import { OfflineToast } from './components/OfflineToast';
