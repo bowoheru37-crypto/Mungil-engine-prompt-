@@ -145,6 +145,20 @@ interface HarmonizedPalette {
 }
 
 /**
+ * Resolve palette themes from complete words/phrases only.
+ * This avoids substring collisions such as "es" inside "heroes" or "api" inside "rapid".
+ */
+export function getPromptPaletteTheme(prompt: string): 'fire' | 'ice' | 'forest' | 'void' | null {
+  const text = prompt.toLocaleLowerCase();
+  const has = (pattern: RegExp) => pattern.test(text);
+  if (has(/(^|[^\\p{L}\\p{N}_])(?:fire|api|crimson)(?=$|[^\\p{L}\\p{N}_])/u)) return 'fire';
+  if (has(/(^|[^\\p{L}\\p{N}_])(?:ice|es|frost)(?=$|[^\\p{L}\\p{N}_])/u)) return 'ice';
+  if (has(/(^|[^\\p{L}\\p{N}_])(?:forest|hutan|emerald)(?=$|[^\\p{L}\\p{N}_])/u)) return 'forest';
+  if (has(/(^|[^\\p{L}\\p{N}_])(?:void|shadow|obsidian)(?=$|[^\\p{L}\\p{N}_])/u)) return 'void';
+  return null;
+}
+
+/**
  * Perceptual Color-Theory Harmony Generator:
  * Uses golden-angle dispersion (137.508 deg) + 5 harmonic relationships adapted to the active ArtStyleId.
  */
@@ -159,10 +173,11 @@ function deriveCharacterColorHarmony(
 
   // Golden-angle hue dispersion ensures consecutive clicks span the entire chromatic wheel
   let baseHue = ((seed * 137.507764) + rnd() * 54) % 360;
-  if (promptLower.includes('fire') || promptLower.includes('api') || promptLower.includes('crimson')) baseHue = (6 + rnd() * 26) % 360;
-  else if (promptLower.includes('ice') || promptLower.includes('es') || promptLower.includes('frost')) baseHue = 195 + rnd() * 32;
-  else if (promptLower.includes('forest') || promptLower.includes('hutan') || promptLower.includes('emerald')) baseHue = 128 + rnd() * 36;
-  else if (promptLower.includes('void') || promptLower.includes('shadow') || promptLower.includes('obsidian')) baseHue = 264 + rnd() * 34;
+  const paletteTheme = getPromptPaletteTheme(promptLower);
+  if (paletteTheme === 'fire') baseHue = (6 + rnd() * 26) % 360;
+  else if (paletteTheme === 'ice') baseHue = 195 + rnd() * 32;
+  else if (paletteTheme === 'forest') baseHue = 128 + rnd() * 36;
+  else if (paletteTheme === 'void') baseHue = 264 + rnd() * 34;
 
   const styleId = styleSpec?.id;
   const satBoost = styleId === 'cyberpunk' ? 92 : styleId === 'watercolor' || styleId === 'clay' ? 68 : 80;
