@@ -23,7 +23,7 @@ npm install
 npm run dev                             # Express + Vite dev server at http://localhost:3000
 npm run lint                            # TypeScript strict verification (tsc --noEmit)
 npm run build                           # Production Vite + PWA bundle (dist/)
-npx tsx --test src/game/rules.test.ts   # Run deterministic engine & binary unit test suite
+npm test                               # Run engine, binary, prompt-fidelity and seed tests
 ```
 
 *(Optional)* Configure `.env` (from `.env.example`) for server-side Gemini blueprint enhancement (`GEMINI_API_KEY`) or GitHub OAuth (`GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`). Without any external keys, all generators, binary codecs, and gameplay systems execute deterministically offline.
@@ -84,3 +84,10 @@ src/engine/
 
 - **Mungil Engine V7 Core & Bowo: Penjaga Cahaya**: Released under the **MIT License** (`/LICENSE`).
 - **Third-Party Patterns**: Architectural inspirations from permissive MIT / Apache-2.0 / BSD projects are implemented strictly as cleanroom TypeScript modules (zero GPL/AGPL code).
+
+
+### Prompt-to-game capability boundary
+
+The current browser gameplay path is Canvas 2D with selected pseudo-3D / Mode-7 presentation. The racing template is currently a three-lane runner prototype, not a vehicle-driving simulator; a production perspective-3D renderer, vehicle dynamics, garage vehicle assets and online racing service are not connected. GDD output now reports these limits rather than inventing vehicle physics or a true 3D renderer.
+
+Default generation uses fresh session-scoped seeds; passing the same explicit seed remains the deterministic replay path. The parser prioritizes specific genre terms so words such as "isometric" do not override an explicit puzzle or racing request.
