@@ -988,6 +988,18 @@ export function parseGamePromptIntentV2(
   else if (/ai arena|arena co[- ]?op|co[- ]?op arena|ai companion arena|autoplay arena|arena ai|arena bersama ai/.test(low)) genreId = 'ai_arena';
   else if (/action rpg|\\brpg\\b|role[- ]playing|quest|dungeon|permainan peran/.test(low)) genreId = 'rpg';
 
+  const explicitPlatformer = /platformer|platform game|side[- ]?scroll|jump[- ]?and[- ]?run|permainan platform/.test(low);
+  const inferredPlatformer = /jump|platform|side[- ]?scroll|melompat|lompatan|lompat/.test(low);
+  const genreResolution: NonNullable<GameSpecV2['genreResolution']> =
+    genreId !== 'platformer' || explicitPlatformer
+      ? 'explicit'
+      : inferredPlatformer
+        ? 'inferred'
+        : 'fallback';
+  const genreWarnings = genreResolution === 'fallback'
+    ? ['No supported genre was recognized. Platformer is only a fallback; clarify the intended genre before treating this blueprint as prompt-faithful.']
+    : [];
+
   const mood: GameSpecV2['mood'] = /dark|cursed|obsidian|boss|horror/.test(low)
     ? 'tense'
     : /mystic|arcane|magic|moon|dream/.test(low)
@@ -1015,6 +1027,8 @@ export function parseGamePromptIntentV2(
     title: title || 'Mungil Adventure',
     heroName,
     genreId,
+    genreResolution,
+    warnings: genreWarnings,
     mood,
     bpm,
     weather,
