@@ -52,6 +52,16 @@ test('every supported genre receives a non-generic GDD loop and three named obje
   }
 });
 
+test('unrecognized genres are flagged as fallback instead of silently claiming prompt fidelity', () => {
+  const prompt = 'A peaceful city builder with farms, roads and resource management';
+  const intent = parseGamePromptIntentV2(prompt);
+  const forged = forgeCompleteGamePackage(4321, prompt, DEFAULT_PROMPT_TRAITS);
+
+  assert.equal(intent.genreResolution, 'fallback');
+  assert.ok(intent.warnings?.some((warning) => warning.includes('Platformer is only a fallback')));
+  assert.ok(forged.gdd.warnings?.some((warning) => warning.includes('No supported genre was recognized')));
+});
+
 test('racing prompts produce a truthful 2.5D lane-runner plan rather than a fabricated vehicle simulator', () => {
   const forged = forgeCompleteGamePackage(123456, 'Mode-7 kart racing on a highway', DEFAULT_PROMPT_TRAITS);
   assert.equal(forged.blueprint.genreId, 'racing');
