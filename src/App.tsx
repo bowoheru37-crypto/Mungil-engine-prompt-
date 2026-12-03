@@ -10,6 +10,7 @@ import { soundEngine } from './engine/audio';
 import { MungilEngineApi } from './engine/bytecode';
 import { GENRE_TEMPLATES } from './engine/catalogs';
 import { createDeviceProfile } from './engine/deviceProfiler';
+import { createSessionSeed } from './engine/sessionSeed';
 import { forgeCompleteGamePackage } from './engine/gameForgePipeline';
 import {
   createLevelWorld,
@@ -311,8 +312,7 @@ export default function App() {
       genTimerRef.current = null;
     }
 
-    const seed =
-      Math.abs(((Date.now() * 2654435761) ^ Math.floor(Math.random() * 0xffffffff)) % 99999) + 101;
+    const seed = createSessionSeed();
     const forged = forgeCompleteGamePackage(seed, promptText, traits);
     const bp = forged.blueprint;
 
