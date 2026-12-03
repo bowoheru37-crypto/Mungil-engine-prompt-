@@ -55,7 +55,9 @@ This pass corrects a set of high-impact mismatches and adds an executable verifi
 7. **Verification workflow**
    - Added `npm test` to run the existing engine suite plus new seed, prompt-fidelity, binary and bytecode regression tests.
    - Added GitHub Actions validation for TypeScript, tests and production build.
-   - The repository currently has no committed package lockfile. The workflow therefore uses `npm install`; this is an interim verification step, not a reproducible locked dependency install.
+   - The feature branch commits `package-lock.json`; CI uses `npm ci` for reproducible dependency installation and audits both production and development dependency trees.
+   - GitHub OAuth token exchange and profile lookup now have bounded five-second abort signals.
+   - Palette theme parsing uses Unicode-aware complete-word boundaries, preventing false matches such as `es` inside `heroes` and `api` inside `rapid`; regression tests cover Indonesian/English terms, punctuation and case.
 
 ## Findings retained as release blockers
 
@@ -143,3 +145,13 @@ These are technical discovery sources, not blanket permission to copy their code
 ### Library workspace boundary
 
 The Library's latest documented editable working source remains RUN45, a reconstructed RUN43 workspace with 412/412 focused tests; RUN47/RUN48 were not surfaced as a complete editable source archive. The GitHub repository changed in this branch is a separate React/Vite prompt-generator implementation. These changes are **not** a source-level merge into the RUN45 canonical workspace and do not update the Studio/PWA/Android runtime mirrors. Do not merge the two source trees without the exact editable workspace files and a provenance/checksum comparison.
+
+
+## Latest follow-up verification — 3 December 2026
+
+- Palette theme parser regression suite was added to CI.
+- Latest verified commit at this checkpoint: `35ab81edcdad91a3fdc514ba7cac9633f94a1a71`.
+- GitHub Actions run: https://github.com/bowoheru37-crypto/Mungil-engine-prompt-/actions/runs/47035228682 — **success**.
+- TypeScript validation: PASS; engine and prompt tests: **60/60 PASS**; production dependency audit: PASS; production web build: PASS.
+- The subsequent OAuth-timeout and full-dependency-audit changes are newer than that verified commit and require their own CI result before they can be called verified.
+- Browser E2E, penetration testing, physical Android/WebView profiling and thermal/battery testing remain release gates.
