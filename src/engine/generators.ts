@@ -1729,7 +1729,8 @@ export function generateCompleteGameBlueprint(
       drawCallsEst,
       trisEst: meshBudgetChar + 72 * 5 + propBoxTris * 8,
       ramMbEst: 24,
-      passesA70: drawCallsEst < SPACE3D_CONSTANTS.MAX_DRAW_CALLS,
+      // Physical-device budget status is unknown until measured on target hardware.
+      passesA70: false,
     },
     traits: mergedTraits,
     sacredRules: specV2.sacredRules,
