@@ -405,13 +405,13 @@ export function compileGddAndSystemsPlan(
   const promptWarnings = [
     ...(promptIntent.warnings ?? []),
     ...(capabilityWarnings[bp.genreId] ? [capabilityWarnings[bp.genreId]] : []),
-    ...(/\\b(multiplayer|online|networked|co[- ]?op)\\b/i.test(prompt)
+    ...(/\b(multiplayer|online|networked|co[- ]?op)\b/i.test(prompt)
       ? ['Online multiplayer is not connected; the current game runs locally and has no authoritative race/game server.']
       : []),
-    ...(/\\bvideo\\b|cutscene|cinematic|video export/i.test(prompt)
+    ...(/\bvideo\b|cutscene|cinematic|video export/i.test(prompt)
       ? ['Video output is currently a cutscene/storyboard specification; no rendered video encoder or hosted video generator is connected to this local forge.']
       : []),
-    ...(/\\bvoice\\b|dubbing|narration|voice[- ]?over/i.test(prompt)
+    ...(/\bvoice\b|dubbing|narration|voice[- ]?over/i.test(prompt)
       ? ['Voice/dubbing output is a plan only; no speech synthesis or recorded voice asset is produced by this local forge.']
       : []),
   ];
