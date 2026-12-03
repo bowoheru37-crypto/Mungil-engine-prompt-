@@ -117,7 +117,7 @@ These are technical discovery sources, not blanket permission to copy their code
 
 ## Verification status
 
-<badge-placeholder/>
+**CI verified on the feature branch**
 
 - Latest source commit tested: `a944f2c0b03eed067ac5a167a25e4c0b02ac67d5`.
 - GitHub Actions run: https://github.com/bowoheru37-crypto/Mungil-engine-prompt-/actions/runs/47014550608 — **success**.
