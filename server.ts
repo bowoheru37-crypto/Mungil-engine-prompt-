@@ -276,6 +276,7 @@ async function startServer(): Promise<void> {
           code,
           redirect_uri: callbackUrl,
         }),
+        signal: AbortSignal.timeout(5_000),
       });
       const tokenData = (await tokenResp.json()) as { access_token?: string; scope?: string; error_description?: string };
       if (!tokenData.access_token) {
@@ -289,6 +290,7 @@ async function startServer(): Promise<void> {
           Authorization: `Bearer ${tokenData.access_token}`,
           'User-Agent': 'MungilEngine-V7',
         },
+        signal: AbortSignal.timeout(5_000),
       });
       const userJson = (await userResp.json()) as { login?: string; avatar_url?: string; name?: string };
       if (!userResp.ok || typeof userJson.login !== 'string' || !userJson.login) {
