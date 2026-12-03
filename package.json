@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/game/rules.test.ts src/game/sessionSeed.test.ts src/game/promptFidelity.test.ts src/game/bytecodeSafety.test.ts src/game/foundationSafety.test.ts"
+    "test": "tsx --test src/game/rules.test.ts src/game/sessionSeed.test.ts src/game/promptFidelity.test.ts src/game/bytecodeSafety.test.ts src/game/foundationSafety.test.ts src/engine/generatorPalette.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
