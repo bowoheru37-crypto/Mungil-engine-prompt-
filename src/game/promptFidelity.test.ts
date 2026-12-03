@@ -22,11 +22,33 @@ const cases: Array<[string, string]> = [
   ['three lane rhythm game with beatmap', 'rhythm'],
   ['AI arena co-op companion battle', 'ai_arena'],
   ['top down RPG quest in a dungeon', 'rpg'],
+  ['3D balapan mobil dengan drift di jalan raya', 'racing'],
+  ['teka-teki isometrik dengan sakelar', 'puzzle'],
+  ['game bertahan hidup saat malam', 'survival'],
+  ['menara pertahanan dengan turret dan gelombang musuh', 'tower_defense'],
+  ['novel visual dengan pilihan dialog', 'visual_novel'],
+  ['permainan ritme dengan ketukan musik', 'rhythm'],
+  ['pertarungan arena satu lawan satu', 'fighter'],
+  ['penembak luar angkasa dengan senjata', 'shooter'],
+  ['hujan peluru dan pola danmaku', 'bullet_hell'],
+  ['game klik otomatis inkremental', 'idle'],
+  ['permainan peran RPG dengan misi', 'rpg'],
 ];
 
 test('prompt intent recognizes all supported genre families without broad-keyword collisions', () => {
   for (const [prompt, expected] of cases) {
     assert.equal(parseGamePromptIntentV2(prompt).genreId, expected, prompt);
+  }
+});
+
+test('every supported genre receives a non-generic GDD loop and three named objectives', () => {
+  for (const [prompt, expected] of cases) {
+    const forged = forgeCompleteGamePackage(9001, prompt, DEFAULT_PROMPT_TRAITS);
+    assert.equal(forged.blueprint.genreId, expected, prompt);
+    assert.equal(forged.gdd.scenePlan.length, 3, prompt);
+    assert.ok(forged.gdd.coreLoop.length > 40, prompt);
+    assert.ok(forged.gdd.scenePlan.every((scene) => scene.name.includes(forged.blueprint.title)), prompt);
+    assert.ok(!forged.gdd.coreLoop.includes('Explore the 2.5D play space'), prompt);
   }
 });
 
