@@ -278,7 +278,8 @@ export type GenreSimulationKind =
   | 'brawler'
   | 'defense'
   | 'collector'
-  | 'visual_novel';
+  | 'visual_novel'
+  | 'sandbox';
 
 export interface GenreTemplate {
   id: string;
@@ -1153,7 +1154,20 @@ export interface GeneratedUiScreenAssetSpec {
 export interface AudiovisualAssetItem {
   id: string;
   mediaKind: 'image' | 'music' | 'video';
-  subKind: 'character' | 'scene' | 'ui' | 'mesh3d' | 'upload2d' | 'bgm' | 'sfx' | 'dubbing' | 'cutscene';
+  subKind:
+    | 'character'
+    | 'scene'
+    | 'ui'
+    | 'mesh3d'
+    | 'upload2d'
+    | 'upload_glb'
+    | 'upload_audio'
+    | 'upload_video'
+    | 'upload_container'
+    | 'bgm'
+    | 'sfx'
+    | 'dubbing'
+    | 'cutscene';
   title: string;
   prompt: string;
   seed: number;

@@ -68,6 +68,8 @@ import type {
   WeatherKind,
 } from '../engine/types';
 import { PWAInstallButton } from './PWAInstallButton';
+import { OpenWorldViewport } from './OpenWorldViewport';
+import type { OpenWorldSandboxState, SandboxDimension } from '../engine/openWorldSandbox';
 
 const GAME_SPACE_3D = new QolbuSpace3D('follow_3_4', 16 / 9);
 
@@ -135,6 +137,9 @@ interface GameShellProps {
   onSaveProgress?: (slotId: SaveSlotId) => { ok: boolean; bytes: number; level: 1 | 2 | 3 };
   onLoadProgress?: (slotId: SaveSlotId, launchImmediately?: boolean) => { ok: boolean; level?: 1 | 2 | 3; score?: number };
   onAutoSaveWorld?: () => void;
+  sandboxRef?: React.MutableRefObject<OpenWorldSandboxState>;
+  sandboxDimension?: SandboxDimension;
+  onChangeSandboxDimension?: (dim: SandboxDimension) => void;
 }
 
 export function GameShell({
@@ -201,7 +206,11 @@ export function GameShell({
   onSaveProgress,
   onLoadProgress,
   onAutoSaveWorld,
+  sandboxRef,
+  sandboxDimension = '3d',
+  onChangeSandboxDimension,
 }: GameShellProps) {
+  const isOpenWorldSandbox = activeGenreId.startsWith('open_world_') && Boolean(sandboxRef);
   const tr = t(lang);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState('');
@@ -547,6 +556,7 @@ export function GameShell({
       lastTime = now;
 
       const cfg = configRef.current;
+      if (cfg.activeGenreId?.startsWith('open_world_')) return;
       const canvas = canvasRef.current;
       if (!canvas) return;
       if (cfg.shellState === 'studio' || cfg.shellState === 'landing' || cfg.shellState === 'generating') return;
@@ -848,21 +858,39 @@ export function GameShell({
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-(--canvas-bg) select-none">
-      {/* Live Full-Viewport Game Canvas */}
-      <canvas
-        ref={canvasRef}
-        tabIndex={0}
-        className={`block h-full w-full outline-none ${isPixelCrisp ? 'pixel-crisp' : ''}`}
-        style={
-          styleOverrides.brightness === 100 &&
-          styleOverrides.contrast === 100 &&
-          styleOverrides.saturation === 100
-            ? undefined
-            : {
-                filter: `brightness(${styleOverrides.brightness}%) contrast(${styleOverrides.contrast}%) saturate(${styleOverrides.saturation}%)`,
-              }
-        }
-      />
+      {/* Live Full-Viewport Game Canvas or Open World Sandbox (3D WebGL / 2.5D / 2D) */}
+      {isOpenWorldSandbox && sandboxRef ? (
+        <OpenWorldViewport
+          sandboxRef={sandboxRef}
+          traits={{
+            modelId: 'mungil-zero-gc',
+            artStyleId: styleId,
+            cameraPerspective: perspectiveConnector,
+            hairStyle: hairStyle ?? 'spiky',
+            movementStyle: movementStyle ?? 'agile_dash',
+            skillStyle: skillStyle ?? 'light_slash',
+            behaviorStyle: behaviorStyle ?? 'balanced',
+          }}
+          dimension={sandboxDimension}
+          onChangeDimension={(dim) => onChangeSandboxDimension?.(dim)}
+          paused={shellState !== 'playing' || settingsOpen}
+        />
+      ) : (
+        <canvas
+          ref={canvasRef}
+          tabIndex={0}
+          className={`block h-full w-full outline-none ${isPixelCrisp ? 'pixel-crisp' : ''}`}
+          style={
+            styleOverrides.brightness === 100 &&
+            styleOverrides.contrast === 100 &&
+            styleOverrides.saturation === 100
+              ? undefined
+              : {
+                  filter: `brightness(${styleOverrides.brightness}%) contrast(${styleOverrides.contrast}%) saturate(${styleOverrides.saturation}%)`,
+                }
+          }
+        />
+      )}
 
       {/* TITLE SCREEN OVERLAY */}
       {shellState === 'title' && (
@@ -1062,7 +1090,9 @@ export function GameShell({
       {/* IN-GAME HUD & CUSTOMIZABLE TOUCH CONTROLS */}
       {shellState === 'playing' && (
         <>
-          {/* Top-Left Compact HUD Cluster (includes mobile objective line cleanly stacked below so it never overlaps) */}
+          {/* Top-Left Compact HUD Cluster (omitted during Open World Sandbox since OpenWorldViewport owns HUD) */}
+          {!isOpenWorldSandbox && (
+          <>
           <div className="pointer-events-none absolute top-2.5 left-2.5 z-20 flex max-w-[172px] flex-col gap-1.5 sm:top-4 sm:left-4 sm:max-w-xs">
             <div className="rounded-xl border border-white/15 bg-slate-950/85 px-2.5 py-1.5 text-white shadow-md sm:px-3 sm:py-2">
               <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-bold sm:gap-3 sm:text-xs">
@@ -1165,9 +1195,11 @@ export function GameShell({
               </div>
             </div>
           )}
+          </>
+          )}
 
-          {/* Top-Right Compact Controls (wraps neatly on 360-390px screens without overlapping top-left HUD) */}
-          <div className="absolute top-2.5 right-2.5 z-20 flex max-w-[188px] flex-wrap items-center justify-end gap-1 sm:top-4 sm:right-4 sm:max-w-none sm:flex-nowrap sm:gap-1.5">
+          {/* Top-Right Compact Controls (single clean row on mobile so lower HUD bars never overlap) */}
+          <div className="absolute top-2.5 right-2.5 z-20 flex max-w-none flex-nowrap items-center justify-end gap-1 sm:top-4 sm:right-4 sm:gap-1.5">
             {(onNewPrompt || onBackToLanding) && (
               <button
                 type="button"
@@ -1232,6 +1264,8 @@ export function GameShell({
             </button>
           </div>
 
+          {!isOpenWorldSandbox && (
+          <>
           {/* Desktop Subtle Objective Line */}
           <div
             className={`pointer-events-none hidden sm:block absolute left-1/2 z-10 max-w-xs -translate-x-1/2 rounded-lg bg-slate-950/75 px-2.5 py-1 text-center text-[11px] font-medium text-slate-200 ${
@@ -1447,6 +1481,8 @@ export function GameShell({
                 </div>
               </div>
             </div>
+          )}
+          </>
           )}
         </>
       )}

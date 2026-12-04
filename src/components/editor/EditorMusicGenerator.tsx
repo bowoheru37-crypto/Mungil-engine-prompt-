@@ -9,6 +9,7 @@ import {
 } from '../../engine/generators';
 import { LANGUAGE_NAMES } from '../../engine/i18n';
 import { GENERATOR_MODEL_OPTIONS } from '../../engine/traitOptions';
+import { parseUniversalAssetBytes, type UniversalParsedAsset } from '../../engine/universalAssetImporter';
 import type {
   AudiovisualAssetItem,
   GeneratedDubbingSpec,
@@ -79,13 +80,41 @@ export function EditorMusicGenerator({
     generateDubbingSubtitleSpec(128, 'Guardian', dubLine, lang)
   );
 
+  const [importedAudio, setImportedAudio] = useState<{ meta: UniversalParsedAsset; url: string } | null>(null);
+
   useEffect(() => {
     return () => {
       if (playingBgm) {
         soundEngine.stopTracker();
       }
+      if (importedAudio?.url) {
+        URL.revokeObjectURL(importedAudio.url);
+      }
     };
-  }, [playingBgm]);
+  }, [playingBgm, importedAudio]);
+
+  const handleImportAudioFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const parsed = parseUniversalAssetBytes(file.name, bytes);
+    if (importedAudio?.url) URL.revokeObjectURL(importedAudio.url);
+    const mime = parsed.mediaInfo?.mimeType || file.type || 'audio/ogg';
+    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    setImportedAudio({ meta: parsed, url });
+    setStatusMsg(`Imported audio: ${parsed.summary}`);
+    onSaveAsset({
+      id: `aud_imp_${Date.now()}`,
+      mediaKind: 'music',
+      subKind: 'upload_audio',
+      title: parsed.fileName,
+      prompt: promptText,
+      seed,
+      createdAt: new Date().toISOString(),
+      traits,
+      payload: parsed,
+    });
+  };
 
   // Render SFX sweep envelope
   useEffect(() => {
@@ -312,6 +341,26 @@ export function EditorMusicGenerator({
                     </div>
                   );
                 })}
+              </div>
+
+              {/* Upload Real OGG / MP3 / WEBM Audio */}
+              <div className="rounded-xl border border-(--border) bg-(--surface-2) p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-(--text)">Upload Audio Track (OGG / MP3 / WEBM)</span>
+                  {importedAudio && (
+                    <span className="font-mono-num text-[10px] text-cyan-300">{importedAudio.meta.summary}</span>
+                  )}
+                </div>
+                <input
+                  type="file"
+                  aria-label="Import Audio File"
+                  accept=".ogg,.mp3,.webm,.weba,audio/*"
+                  onChange={handleImportAudioFile}
+                  className="block w-full text-xs text-(--muted) file:mr-3 file:rounded-lg file:border-0 file:bg-(--surface) file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-(--text)"
+                />
+                {importedAudio && (
+                  <audio controls src={importedAudio.url} className="h-9 w-full" />
+                )}
               </div>
             </div>
           )}

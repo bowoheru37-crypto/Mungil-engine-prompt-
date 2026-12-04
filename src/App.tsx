@@ -12,6 +12,14 @@ import { GENRE_TEMPLATES } from './engine/catalogs';
 import { createDeviceProfile } from './engine/deviceProfiler';
 import { createSessionSeed } from './engine/sessionSeed';
 import {
+  attachCustomAssetToSandbox,
+  createOpenWorldSandbox,
+  resolveDimensionFromGenre,
+  type OpenWorldSandboxState,
+  type SandboxCustomAssetSlot,
+  type SandboxDimension,
+} from './engine/openWorldSandbox';
+import {
   createLevelWorld,
   extractWorldSaveProgress,
   restoreWorldFromSave,
@@ -116,6 +124,10 @@ export default function App() {
   const [practiceMode] = useState(false);
   const [physicsDebug, setPhysicsDebug] = useState(false);
   const [activeGenreId, setActiveGenreId] = useState<string>('platformer');
+  const [sandboxDimension, setSandboxDimension] = useState<SandboxDimension>('3d');
+  const sandboxRef = useRef<OpenWorldSandboxState>(
+    createOpenWorldSandbox({ seed: 2026, dimension: '3d', styleId: DEFAULT_PROMPT_TRAITS.artStyleId, weather: 'Cerah' })
+  );
   const [aiMode, setAiMode] = useState<AiPlayMode>('off');
   const [cameraPreset, setCameraPreset] = useState<Camera3DPresetId>('follow_3_4');
   const [hybridMode, setHybridMode] = useState<HybridRender5Mode>('hybrid_2_5d_billboard');
@@ -277,6 +289,22 @@ export default function App() {
         setTraits((prev) => ({ ...prev, artStyleId: genre.defaultStyle }));
         setSpeedMul(genre.speedMul);
         setGravityMul(genre.gravityMul);
+        if (genre.id.startsWith('open_world_')) {
+          const nextDim = resolveDimensionFromGenre(genre.id);
+          setSandboxDimension(nextDim);
+          const prevCustom = sandboxRef.current.customAssets;
+          const prevActiveCustom = sandboxRef.current.activeCustomAssetId;
+          const fresh = createOpenWorldSandbox({
+            seed: createSessionSeed(),
+            prompt: promptText,
+            dimension: nextDim,
+            styleId: genre.defaultStyle,
+            weather,
+          });
+          fresh.customAssets = prevCustom;
+          fresh.activeCustomAssetId = prevActiveCustom;
+          sandboxRef.current = fresh;
+        }
       }
       setActiveLevel(targetLevel);
       const nextWorld = createLevelWorld(targetLevel, undefined, targetGenreId);
@@ -297,8 +325,23 @@ export default function App() {
       soundEngine.setMuted(muted);
       soundEngine.startTracker(targetLevel);
     },
-    [activeGenreId, activeLevel, aiMode, deviceProfile.dynamicScale, deviceProfile.powerSaveActive, deviceProfile.targetFps, muted]
+    [activeGenreId, activeLevel, aiMode, deviceProfile.dynamicScale, deviceProfile.powerSaveActive, deviceProfile.targetFps, muted, promptText, weather]
   );
+
+  const launchOpenWorldSandbox = useCallback(
+    (dim: SandboxDimension) => {
+      const genreId = dim === '2d' ? 'open_world_2d' : dim === '2.5d' ? 'open_world_2_5d' : 'open_world_3d';
+      const found = GENRE_TEMPLATES.find((g) => g.id === genreId);
+      if (found) {
+        launchGame(1, found);
+      }
+    },
+    [launchGame]
+  );
+
+  const handleBindSandboxAsset = useCallback((slot: SandboxCustomAssetSlot) => {
+    attachCustomAssetToSandbox(sandboxRef.current, slot);
+  }, []);
 
   /**
    * Executes the Prompt -> Reference Search -> GDD -> Auto-Optimization -> Loading Screen ('generating') -> Gameplay ('playing') flow,
@@ -332,6 +375,22 @@ export default function App() {
     setGravityMul(bp.gravityMul);
     setWeather(forged.specV2.weather);
     setActiveLevel(1);
+    if (bp.genreId.startsWith('open_world_')) {
+      const nextDim = resolveDimensionFromGenre(bp.genreId);
+      setSandboxDimension(nextDim);
+      const prevCustom = sandboxRef.current.customAssets;
+      const prevActiveCustom = sandboxRef.current.activeCustomAssetId;
+      const freshSandbox = createOpenWorldSandbox({
+        seed: bp.seed,
+        prompt: promptText,
+        dimension: nextDim,
+        styleId: bp.styleId,
+        weather: forged.specV2.weather,
+      });
+      freshSandbox.customAssets = prevCustom;
+      freshSandbox.activeCustomAssetId = prevActiveCustom;
+      sandboxRef.current = freshSandbox;
+    }
 
     const hero = generateCharacter(
       bp.seed,
@@ -651,6 +710,7 @@ export default function App() {
         }}
         onGenerateGame={startPromptGeneration}
         onStartPlay={() => launchGame(activeLevel)}
+        onLaunchOpenWorld={launchOpenWorldSandbox}
         onOpenEditor={(tab) => {
           setActiveEditorGen(tab ?? 'image');
           setShellState('studio');
@@ -722,6 +782,8 @@ export default function App() {
         setAiMode={setAiMode}
         activeGdd={activeGdd}
         onPublishToPublic={() => handlePublishToPublic()}
+        sandboxRef={sandboxRef}
+        onBindSandboxAsset={handleBindSandboxAsset}
         onBackToLanding={() => {
           soundEngine.stopTracker();
           setShellState('landing');
@@ -750,6 +812,12 @@ export default function App() {
         physicsDebug={physicsDebug}
         setPhysicsDebug={setPhysicsDebug}
         activeGenreId={activeGenreId}
+        sandboxRef={sandboxRef}
+        sandboxDimension={sandboxDimension}
+        onChangeSandboxDimension={(dim) => {
+          setSandboxDimension(dim);
+          setActiveGenreId(dim === '2d' ? 'open_world_2d' : dim === '2.5d' ? 'open_world_2_5d' : 'open_world_3d');
+        }}
         aiMode={aiMode}
         setAiMode={setAiMode}
         perspectiveConnector={traits.cameraPerspective as PerspectiveConnectorId}

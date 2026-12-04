@@ -38,6 +38,9 @@ import type {
   WeatherKind,
 } from '../../engine/types';
 
+import { parseUniversalAssetBytes, type UniversalParsedAsset } from '../../engine/universalAssetImporter';
+import type { SandboxCustomAssetSlot } from '../../engine/openWorldSandbox';
+
 type ImageSubMode = 'character' | 'scene' | 'ui' | 'mesh3d' | 'upload';
 
 interface EditorImageGeneratorProps {
@@ -51,6 +54,7 @@ interface EditorImageGeneratorProps {
   onApplyCharacter: (char: GeneratedCharacterSpec | null) => void;
   cameraPreset: Camera3DPresetId;
   onSaveAsset: (item: AudiovisualAssetItem) => void;
+  onBindSandboxAsset?: (slot: SandboxCustomAssetSlot) => void;
 }
 
 function downloadBytes(name: string, bytes: Uint8Array, mime = 'application/octet-stream') {
@@ -86,10 +90,13 @@ export function EditorImageGenerator({
   onApplyCharacter,
   cameraPreset,
   onSaveAsset,
+  onBindSandboxAsset,
 }: EditorImageGeneratorProps) {
   const [subMode, setSubMode] = useState<ImageSubMode>('character');
   const [seed, setSeed] = useState(() => customCharacter?.seed ?? 404);
   const [statusMsg, setStatusMsg] = useState('');
+  const [universalAsset, setUniversalAsset] = useState<UniversalParsedAsset | null>(null);
+  const [uploadedSpriteUrl, setUploadedSpriteUrl] = useState<string | null>(null);
 
   // Character state
   const [charDim, setCharDim] = useState<'2D' | '3D-Stack'>(() => customCharacter?.dimension ?? '3D-Stack');
@@ -430,46 +437,71 @@ export function EditorImageGenerator({
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (file.name.endsWith('.json')) {
-        const parsed = parseAtelierSetupJson(String(reader.result ?? ''));
-        if (parsed.ok && parsed.character) {
-          setCharSpec(parsed.character);
-          onApplyCharacter(parsed.character);
-          setSubMode('character');
-          setStatusMsg('Imported Atelier character setup JSON');
-        }
+    const buffer = await file.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    const parsed = parseUniversalAssetBytes(file.name, bytes);
+    setUniversalAsset(parsed);
+
+    if (file.name.toLowerCase().endsWith('.json')) {
+      const text = new TextDecoder().decode(bytes);
+      const atelierParsed = parseAtelierSetupJson(text);
+      if (atelierParsed.ok && atelierParsed.character) {
+        setCharSpec(atelierParsed.character);
+        onApplyCharacter(atelierParsed.character);
+        setSubMode('character');
+        setStatusMsg('Imported Atelier character setup JSON');
         return;
       }
+    }
+
+    if (parsed.category === 'image' && parsed.imageInfo) {
+      const blob =
+        parsed.imageInfo.format === 'svg' && parsed.imageInfo.sanitizedSvg
+          ? new Blob([parsed.imageInfo.sanitizedSvg], { type: 'image/svg+xml' })
+          : new Blob([bytes], {
+              type: parsed.imageInfo.format === 'webp' ? 'image/webp' : 'image/png',
+            });
+      const blobUrl = URL.createObjectURL(blob);
       const img = new Image();
       img.onload = () => {
-        const c = document.createElement('canvas');
-        c.width = uploadRes;
-        c.height = uploadRes;
-        const ctx = c.getContext('2d');
-        if (!ctx) return;
-        ctx.drawImage(img, 0, 0, uploadRes, uploadRes);
-        const raw = ctx.getImageData(0, 0, uploadRes, uploadRes);
-        setUploadRawRgba({ data: raw.data, w: uploadRes, h: uploadRes, name: file.name });
-        const analysis = analyzeRgbaToStyledAsset(raw.data, uploadRes, uploadRes, {
-          resolution: uploadRes,
-          styleId: traits.artStyleId,
-          autoRemoveBg: uploadAutoBg,
-          addOutline: uploadOutline,
-          dither: true,
-          title: file.name,
-        });
-        setUploadedAnalysis(analysis);
-        setStatusMsg(`Converted uploaded "${file.name}" (${analysis.solidCount} solid px)`);
+        try {
+          const c = document.createElement('canvas');
+          c.width = uploadRes;
+          c.height = uploadRes;
+          const ctx = c.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, uploadRes, uploadRes);
+            const raw = ctx.getImageData(0, 0, uploadRes, uploadRes);
+            setUploadRawRgba({ data: raw.data, w: uploadRes, h: uploadRes, name: file.name });
+            const analysis = analyzeRgbaToStyledAsset(raw.data, uploadRes, uploadRes, {
+              resolution: uploadRes,
+              styleId: traits.artStyleId,
+              autoRemoveBg: uploadAutoBg,
+              addOutline: uploadOutline,
+              dither: true,
+              title: file.name,
+            });
+            setUploadedAnalysis(analysis);
+            setUploadedSpriteUrl(c.toDataURL('image/png'));
+            setStatusMsg(`Imported ${parsed.summary}`);
+          }
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
       };
-      img.src = String(reader.result);
-    };
-    if (file.name.endsWith('.json')) reader.readAsText(file);
-    else reader.readAsDataURL(file);
+      img.onerror = () => {
+        URL.revokeObjectURL(blobUrl);
+        setStatusMsg(`Parsed ${parsed.summary}`);
+      };
+      img.src = blobUrl;
+      return;
+    }
+
+    setUploadedSpriteUrl(null);
+    setStatusMsg(parsed.summary);
   };
 
   const handleSaveToLibrary = () => {
@@ -523,7 +555,7 @@ export function EditorImageGenerator({
         traits,
         payload: meshSpec,
       });
-    } else if (uploadedAnalysis) {
+    } else if (subMode === 'upload' && uploadedAnalysis) {
       onSaveAsset({
         id,
         mediaKind: 'image',
@@ -535,8 +567,32 @@ export function EditorImageGenerator({
         traits,
         payload: uploadedAnalysis,
       });
+    } else if (universalAsset) {
+      onSaveAsset({
+        id,
+        mediaKind: 'image',
+        subKind: universalAsset.category === 'model3d' ? 'upload_glb' : 'upload_container',
+        title: universalAsset.fileName,
+        prompt: promptText,
+        seed,
+        createdAt: new Date().toISOString(),
+        traits,
+        payload: universalAsset,
+      });
+    } else {
+      onSaveAsset({
+        id,
+        mediaKind: 'image',
+        subKind: 'mesh3d',
+        title: meshSpec.title,
+        prompt: promptText,
+        seed: meshSpec.seed,
+        createdAt: new Date().toISOString(),
+        traits,
+        payload: meshSpec,
+      });
     }
-    setStatusMsg('Saved image asset to Audiovisual Library');
+    setStatusMsg('Saved asset to Audiovisual Library');
   };
 
   const handleExportIndexedBinary = () => {
@@ -692,16 +748,69 @@ export function EditorImageGenerator({
                   height={260}
                   className="aspect-[480/260] w-full rounded-xl border border-(--border) bg-slate-950"
                 />
+              ) : universalAsset ? (
+                <div className="flex min-h-[210px] w-full flex-col justify-between rounded-xl border border-(--border) bg-slate-950 p-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-extrabold text-white">{universalAsset.fileName}</span>
+                    <span className="rounded-md border border-cyan-400/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-bold uppercase text-cyan-300">
+                      {universalAsset.category}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-300">{universalAsset.summary}</p>
+                  <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 p-2 font-mono-num text-[10px] text-slate-300">
+                    <div>Size: {(universalAsset.sizeBytes / 1024).toFixed(1)} KB</div>
+                    <div>CRC32: {universalAsset.crc32}</div>
+                    {universalAsset.glbInfo && (
+                      <>
+                        <div>Vertices: {universalAsset.glbInfo.totalVertices}</div>
+                        <div>Triangles: {universalAsset.glbInfo.totalTriangles}</div>
+                      </>
+                    )}
+                    {universalAsset.archiveInfo && (
+                      <>
+                        <div>Entries: {universalAsset.archiveInfo.entryCount}</div>
+                        <div>Blocked Paths: {universalAsset.archiveInfo.rejectedUnsafePaths}</div>
+                      </>
+                    )}
+                    {universalAsset.engineInfo && (
+                      <>
+                        <div>Engine: {universalAsset.engineInfo.engineFamily}</div>
+                        <div>Entities: {universalAsset.engineInfo.entityCount}</div>
+                      </>
+                    )}
+                    {universalAsset.retroInfo && (
+                      <>
+                        <div>System: {universalAsset.retroInfo.systemName}</div>
+                        <div>Title: {universalAsset.retroInfo.title}</div>
+                      </>
+                    )}
+                    {universalAsset.batInfo && (
+                      <>
+                        <div>Lines: {universalAsset.batInfo.lineCount}</div>
+                        <div>Risk: {universalAsset.batInfo.overallRisk} (Read-only)</div>
+                      </>
+                    )}
+                  </div>
+                  {universalAsset.warnings.length > 0 && (
+                    <div className="mt-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">
+                      {universalAsset.warnings.join(' · ')}
+                    </div>
+                  )}
+                </div>
               ) : (
                 <div className="flex aspect-[480/260] w-full flex-col items-center justify-center rounded-xl border border-dashed border-(--border) bg-(--surface-2) p-4 text-center">
                   <ImagePlus className="h-8 w-8 text-(--muted)" />
-                  <div className="mt-2 text-xs font-bold text-(--text)">Upload PNG / JPG / Atelier JSON</div>
-                  <div className="mt-1 text-[11px] text-(--muted)">Or click Generate Image for a prompt-styled specimen</div>
+                  <div className="mt-2 text-xs font-bold text-(--text)">
+                    Universal Import: PNG / WEBP / SVG / GLB / Project / APK / ZIP / BAT / ISO ROM
+                  </div>
+                  <div className="mt-1 text-[11px] text-(--muted)">
+                    Upload file aset atau container untuk ekstraksi statis aman &amp; binding ke Open World Sandbox
+                  </div>
                 </div>
               )}
               <input
                 type="file"
-                accept="image/*,.json"
+                accept=".png,.webp,.svg,.glb,.json,.tscn,.unity,.umap,.apk,.zip,.bat,.cmd,.iso,.nes,.sfc,.smc,.gba,.gb,.gbc,.gen,.md,image/png,image/webp,image/svg+xml,image/jpeg"
                 onChange={handleFileUpload}
                 className="block w-full text-xs text-(--muted) file:mr-3 file:rounded-xl file:border-0 file:bg-(--surface-2) file:px-3 file:py-2 file:text-xs file:font-bold file:text-(--text)"
               />
@@ -734,6 +843,42 @@ export function EditorImageGenerator({
                 className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
               >
                 Equip as Hero
+              </button>
+            )}
+            {subMode === 'upload' && universalAsset?.glbInfo?.primaryMesh && onBindSandboxAsset && (
+              <button
+                type="button"
+                onClick={() => {
+                  const mesh = universalAsset.glbInfo?.primaryMesh;
+                  if (!mesh) return;
+                  onBindSandboxAsset({
+                    id: universalAsset.id,
+                    name: universalAsset.fileName,
+                    kind: 'glb',
+                    mesh,
+                  });
+                  setStatusMsg(`Bound 3D GLB "${mesh.name}" ke Open World Sandbox`);
+                }}
+                className="touch-btn rounded-xl bg-cyan-500 px-3.5 text-xs font-extrabold text-slate-950"
+              >
+                Bind GLB to Sandbox
+              </button>
+            )}
+            {subMode === 'upload' && uploadedSpriteUrl && onBindSandboxAsset && (
+              <button
+                type="button"
+                onClick={() => {
+                  onBindSandboxAsset({
+                    id: universalAsset?.id ?? `sprite_${seed}`,
+                    name: universalAsset?.fileName ?? uploadedAnalysis?.title ?? 'custom_sprite.png',
+                    kind: 'sprite',
+                    dataUrl: uploadedSpriteUrl,
+                  });
+                  setStatusMsg('Bound custom sprite ke Open World Sandbox');
+                }}
+                className="touch-btn rounded-xl bg-cyan-500 px-3.5 text-xs font-extrabold text-slate-950"
+              >
+                Bind Sprite to Sandbox
               </button>
             )}
             <button

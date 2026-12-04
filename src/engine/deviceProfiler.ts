@@ -93,3 +93,51 @@ export function getHeapMb(): number {
   }
   return 14.2;
 }
+
+export interface LocalAiModelBudget {
+  tier: 'eco' | 'mid' | 'hd';
+  maxModelRamMb: number;
+  quantization: 'q4_k_m' | 'q5_k_m' | 'q8_0';
+  maxContextTokens: number;
+  maxConcurrentWorkers: number;
+  preferProceduralOffline: boolean;
+  reason: string;
+}
+
+/**
+ * Resolves safe Local AI / On-Device model budget based on DeviceProfile (e.g. Itel A70 2GB RAM).
+ */
+export function resolveLocalAiModelBudget(profile: DeviceProfile): LocalAiModelBudget {
+  if (profile.activeTier === 'eco' || profile.deviceMemoryGb <= 2) {
+    return {
+      tier: 'eco',
+      maxModelRamMb: 256,
+      quantization: 'q4_k_m',
+      maxContextTokens: 1024,
+      maxConcurrentWorkers: 1,
+      preferProceduralOffline: true,
+      reason: '<=2GB RAM Eco budget: cap AI model at 256 MB (q4_k_m, 1024 ctx) + zero-GC procedural planner.',
+    };
+  }
+  if (profile.activeTier === 'mid' || profile.deviceMemoryGb < 6) {
+    return {
+      tier: 'mid',
+      maxModelRamMb: 768,
+      quantization: 'q5_k_m',
+      maxContextTokens: 2048,
+      maxConcurrentWorkers: 2,
+      preferProceduralOffline: false,
+      reason: 'Mid tier: allow 768 MB q5_k_m quantization with 2048 token context.',
+    };
+  }
+  return {
+    tier: 'hd',
+    maxModelRamMb: 2048,
+    quantization: 'q8_0',
+    maxContextTokens: 4096,
+    maxConcurrentWorkers: Math.min(4, Math.max(2, Math.floor(profile.cpuCores / 2))),
+    preferProceduralOffline: false,
+    reason: 'HD tier (>=6GB RAM): up to 2048 MB q8_0 quantization and 4096 token context.',
+  };
+}
+

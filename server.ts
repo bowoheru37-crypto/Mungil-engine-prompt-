@@ -5,6 +5,22 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  buildPartitionedHttpOnlyCookie,
+  checkBoundedRateLimit,
+  escapeHtmlServer,
+  GITHUB_SESSION_TTL_MS,
+  isExactSameOrigin,
+  isRepoAllowedForServerTokenPush,
+  isValidRepoSlug,
+  MAX_GITHUB_SESSIONS,
+  MAX_PENDING_OAUTH_STATES,
+  MAX_RATE_LIMIT_BUCKETS,
+  OAUTH_STATE_TTL_MS,
+  sanitizeRepoSubpath,
+  validateOAuthCallbackState,
+  type RateLimitBucket,
+} from './src/engine/serverSecurity';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,43 +39,15 @@ interface GitHubServerSession {
 
 const githubSessions = new Map<string, GitHubServerSession>();
 const pendingOAuthStates = new Map<string, number>();
-const rateLimitBuckets = new Map<string, { startedAt: number; count: number }>();
-const GITHUB_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_GITHUB_SESSIONS = 256;
-const MAX_PENDING_OAUTH_STATES = 512;
-const MAX_RATE_LIMIT_BUCKETS = 2048;
+const rateLimitBuckets = new Map<string, RateLimitBucket>();
 
 function isSameOriginRequest(req: Request): boolean {
-  const origin = req.headers.origin;
-  if (typeof origin !== 'string' || !origin) return false;
-  try {
-    return new URL(origin).origin === new URL(getAppBaseUrl(req)).origin;
-  } catch {
-    return false;
-  }
+  return isExactSameOrigin(req.headers.origin, getAppBaseUrl(req));
 }
 
 function isRateLimited(req: Request, key: string, limit: number, windowMs: number): boolean {
-  const now = Date.now();
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  const bucketKey = key + ':' + ip;
-  if (rateLimitBuckets.size >= MAX_RATE_LIMIT_BUCKETS && !rateLimitBuckets.has(bucketKey)) {
-    for (const [candidate, bucket] of rateLimitBuckets) {
-      if (now - bucket.startedAt >= windowMs) rateLimitBuckets.delete(candidate);
-    }
-    while (rateLimitBuckets.size >= MAX_RATE_LIMIT_BUCKETS) {
-      const oldest = rateLimitBuckets.keys().next().value as string | undefined;
-      if (!oldest) break;
-      rateLimitBuckets.delete(oldest);
-    }
-  }
-  let bucket = rateLimitBuckets.get(bucketKey);
-  if (!bucket || now - bucket.startedAt >= windowMs) {
-    bucket = { startedAt: now, count: 0 };
-    rateLimitBuckets.set(bucketKey, bucket);
-  }
-  bucket.count += 1;
-  return bucket.count > limit;
+  return checkBoundedRateLimit(rateLimitBuckets, `${key}:${ip}`, limit, windowMs, Date.now(), MAX_RATE_LIMIT_BUCKETS);
 }
 
 function pruneExpiredGitHubSessions(now = Date.now()): void {
@@ -108,34 +96,8 @@ function getAppBaseUrl(req: Request): string {
     return `http://localhost:${PORT}`;
   }
 }
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function isValidRepoSlug(repo: string): boolean {
-  if (!repo || repo.includes('..')) return false;
-  const parts = repo.split('/');
-  if (parts.length !== 2) return false;
-  return parts.every((part) => /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9])?$/.test(part));
-}
-
-function sanitizeRepoSubpath(rawPath: string): string | null {
-  const trimmed = rawPath.trim().replace(/^\/+|\/+$/g, '');
-  if (!trimmed) return '';
-  if (trimmed.includes('..') || trimmed.includes('\\') || !/^[A-Za-z0-9_./-]+$/.test(trimmed)) {
-    return null;
-  }
-  return trimmed;
-}
-
-function buildCookieString(name: string, value: string, maxAgeSec: number): string {
-  return `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`;
-}
+const escapeHtml = escapeHtmlServer;
+const buildCookieString = buildPartitionedHttpOnlyCookie;
 
 function getActiveGitHubSession(req: Request): GitHubServerSession | null {
   pruneExpiredGitHubSessions();
@@ -208,7 +170,7 @@ async function startServer(): Promise<void> {
     const now = Date.now();
     pendingOAuthStates.set(state, now);
     // Keep the one-time OAuth state store bounded and expire entries after 10 minutes.
-    const cutoff = now - 10 * 60 * 1000;
+    const cutoff = now - OAUTH_STATE_TTL_MS;
     for (const [k, ts] of pendingOAuthStates.entries()) {
       if (ts < cutoff) pendingOAuthStates.delete(k);
     }
@@ -243,19 +205,11 @@ async function startServer(): Promise<void> {
     const clientSecret = process.env.GITHUB_CLIENT_SECRET?.trim();
     const callbackUrl = `${getAppBaseUrl(req)}/auth/callback`;
 
-    const stateCreatedAt = state ? pendingOAuthStates.get(state) : undefined;
-    if (
-      !code ||
-      !state ||
-      !cookieState ||
-      cookieState !== state ||
-      stateCreatedAt === undefined ||
-      Date.now() - stateCreatedAt > 10 * 60 * 1000
-    ) {
+    const stateCheck = validateOAuthCallbackState(pendingOAuthStates, state, cookieState, Date.now());
+    if (!code || !stateCheck.valid) {
       res.status(400).send('<html><body><p>Invalid or expired GitHub OAuth state.</p></body></html>');
       return;
     }
-    pendingOAuthStates.delete(state);
 
     if (!clientId || !clientSecret) {
       res.status(503).send('<html><body><p>GitHub OAuth server credentials missing.</p></body></html>');
@@ -789,13 +743,7 @@ Return a concise JSON spec for title, refinedPrompt (with action verbs like jala
     }
 
     if (!session && process.env.GITHUB_TOKEN?.trim()) {
-      const allowedRepos = new Set(
-        (process.env.GITHUB_ALLOWED_REPOS ?? '')
-          .split(',')
-          .map((value) => value.trim().toLowerCase())
-          .filter(Boolean)
-      );
-      if (!allowedRepos.has(repo.toLowerCase())) {
+      if (!isRepoAllowedForServerTokenPush(repo, process.env.GITHUB_ALLOWED_REPOS)) {
         res.status(403).json({
           ok: false,
           repo,

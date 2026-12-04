@@ -984,20 +984,25 @@ export function parseGamePromptIntentV2(
   // Resolve specific genres before broad terms. Camera and art-style words must not
   // silently override an explicit gameplay genre.
   let genreId = 'platformer';
-  if (/bullet[- ]?hell|danmaku|bullet curtain|hujan peluru|neraka peluru/.test(low)) genreId = 'bullet_hell';
+  if (/open[- ]?world|sandbox|dunia terbuka|kotak pasir|free[- ]?roam/.test(low)) {
+    if (/2\.?5d|iso|isometr|parallax/.test(low)) genreId = 'open_world_2_5d';
+    else if (/\b2d\b|top[- ]?down|pixel/.test(low) && !/\b3d\b/.test(low)) genreId = 'open_world_2d';
+    else genreId = 'open_world_3d';
+  }
+  else if (/bullet[- ]?hell|danmaku|bullet curtain|hujan peluru|neraka peluru/.test(low)) genreId = 'bullet_hell';
   else if (/visual novel|novel visual|branching stor(y|ies)|interactive fiction|dialogue choices|cerita interaktif|pilihan dialog/.test(low)) genreId = 'visual_novel';
   else if (/tower[- ]?defen[cs]e|turret defen[cs]e|defend the (base|lantern|village)|tower wave|pertahanan menara|menara pertahanan/.test(low)) genreId = 'tower_defense';
   else if (/metroidvania|ability[- ]?gated|backtracking adventure/.test(low)) genreId = 'metroidvania';
   else if (/roguelike|rogue-like|run-based dungeon|procedural dungeon/.test(low)) genreId = 'roguelike';
   else if (/survival|survive|night patrol|resource scarcity|bertahan hidup/.test(low)) genreId = 'survival';
   else if (/racing|race|kart|turbo|drift|driving|vehicle|highway|race track|balap(?:an)?|mobil balap|balap mobil|mengemudi/.test(low)) genreId = 'racing';
-  else if (/rhythm|beatmap|music\\s*game|karaoke|dance game|ritme|irama|permainan musik|game musik|ketukan/.test(low)) genreId = 'rhythm';
+  else if (/rhythm|beatmap|music\s*game|karaoke|dance game|ritme|irama|permainan musik|game musik|ketukan/.test(low)) genreId = 'rhythm';
   else if (/fighter|fighting|brawl|duel|martial arts|combo fighter|pertarungan|berkelahi|tarung/.test(low)) genreId = 'fighter';
   else if (/puzzle|logic game|block maze|brain teaser|switch puzzle|teka[- ]?teki|logika|labirin/.test(low)) genreId = 'puzzle';
   else if (/idle|incremental|clicker|coin collector|afk game|klik otomatis|inkremental|klik idle/.test(low)) genreId = 'idle';
   else if (/space shooter|shooter|shooting game|blaster|penembak|tembak|senjata/.test(low)) genreId = 'shooter';
   else if (/ai arena|arena co[- ]?op|co[- ]?op arena|ai companion arena|autoplay arena|arena ai|arena bersama ai/.test(low)) genreId = 'ai_arena';
-  else if (/action rpg|\\brpg\\b|role[- ]playing|quest|dungeon|permainan peran/.test(low)) genreId = 'rpg';
+  else if (/action rpg|\brpg\b|role[- ]playing|quest|dungeon|permainan peran/.test(low)) genreId = 'rpg';
 
   const explicitPlatformer = /platformer|platform game|side[- ]?scroll|jump[- ]?and[- ]?run|permainan platform/.test(low);
   const inferredPlatformer = /jump|platform|side[- ]?scroll|melompat|lompatan|lompat/.test(low);

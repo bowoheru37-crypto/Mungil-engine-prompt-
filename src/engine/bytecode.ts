@@ -192,6 +192,160 @@ export function runBytecodeVm(instructions: Int16Array, maxSteps = 256): VmRunRe
   };
 }
 
+export const OPCODE_NAMES: Record<number, string> = Object.fromEntries(
+  Object.entries(OPCODES).map(([name, code]) => [code, name])
+);
+
+export interface DisassembledLine {
+  pc: number;
+  word: number;
+  hex: string;
+  binary: string;
+  mnemonic: string;
+  operand: number;
+  text: string;
+}
+
+/**
+ * Disassembles 16-bit packed Mungil VM words into readable assembly lines with bit-field inspection.
+ */
+export function disassembleBytecode(instructions: Int16Array): DisassembledLine[] {
+  const out: DisassembledLine[] = [];
+  for (let pc = 0; pc < instructions.length; pc++) {
+    const word = instructions[pc] & 0xffff;
+    const op = (word >>> 10) & 0x3f;
+    const arg = word & 0x3ff;
+    const mnemonic = OPCODE_NAMES[op] ?? `OP_${op}`;
+    const hex = `0x${word.toString(16).toUpperCase().padStart(4, '0')}`;
+    const binary = `${op.toString(2).padStart(6, '0')}_${arg.toString(2).padStart(10, '0')}`;
+    const text = mnemonic === 'END' ? 'END' : `${mnemonic} ${arg}`;
+    out.push({ pc, word, hex, binary, mnemonic, operand: arg, text });
+  }
+  return out;
+}
+
+export interface AssembledProgram extends CompiledBytecode {
+  labels: Record<string, number>;
+  disassembly: DisassembledLine[];
+}
+
+/**
+ * Two-pass label-aware Mungil Assembly compiler (supports `#` or `;` comments and `label:` targets).
+ * Emits standard 16-bit instructions compatible with `runBytecodeVm`.
+ */
+export function assembleMungilAsm(source: string): AssembledProgram {
+  if (source.length > MAX_BYTECODE_SOURCE_CHARS) {
+    const instructions = Int16Array.of((OPCODES.END << 10) | 0);
+    return {
+      instructions,
+      linesCompiled: 1,
+      errors: [`Source exceeds ${MAX_BYTECODE_SOURCE_CHARS} characters.`],
+      labels: {},
+      disassembly: disassembleBytecode(instructions),
+    };
+  }
+
+  const labels: Record<string, number> = {};
+  const errors: string[] = [];
+  const pending: Array<{ lineNo: number; opName: string; rawArg?: string }> = [];
+
+  const lines = source.split(/\r?\n/);
+  for (let idx = 0; idx < lines.length; idx++) {
+    let clean = lines[idx].replace(/[#;].*$/, '').trim();
+    if (!clean) continue;
+
+    while (true) {
+      const labelMatch = clean.match(/^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$/);
+      if (!labelMatch) break;
+      const labelName = labelMatch[1];
+      if (labelName in labels) {
+        errors.push(`Line ${idx + 1}: duplicate label "${labelName}".`);
+      } else {
+        labels[labelName] = pending.length;
+      }
+      clean = labelMatch[2].trim();
+      if (!clean) break;
+    }
+
+    if (!clean) continue;
+    if (pending.length >= MAX_BYTECODE_INSTRUCTIONS) {
+      errors.push(`Instruction count exceeds ${MAX_BYTECODE_INSTRUCTIONS}.`);
+      break;
+    }
+    const tokens = clean.split(/\s+/);
+    if (tokens.length > 2) {
+      errors.push(`Line ${idx + 1}: expected one opcode and at most one operand.`);
+      continue;
+    }
+    pending.push({ lineNo: idx + 1, opName: tokens[0].toUpperCase(), rawArg: tokens[1] });
+  }
+
+  const packed: number[] = [];
+  for (const stmt of pending) {
+    const op = OPCODES[stmt.opName];
+    if (op === undefined) {
+      errors.push(`Line ${stmt.lineNo}: unknown opcode "${stmt.opName}".`);
+      continue;
+    }
+    let arg = 0;
+    if (stmt.rawArg !== undefined) {
+      if (stmt.rawArg in labels && (op === OPCODES.JMP || op === OPCODES.JZ)) {
+        arg = labels[stmt.rawArg];
+      } else {
+        arg = Number(stmt.rawArg);
+      }
+    }
+    if (!Number.isInteger(arg) || arg < 0 || arg > 0x3ff) {
+      errors.push(`Line ${stmt.lineNo}: operand "${stmt.rawArg}" must be 0..1023 or a valid label.`);
+      continue;
+    }
+    packed.push(((op & 0x3f) << 10) | arg);
+  }
+
+  if (packed.length === 0) packed.push((OPCODES.END << 10) | 0);
+  for (let i = 0; i < packed.length; i++) {
+    const op = (packed[i] >>> 10) & 0x3f;
+    const arg = packed[i] & 0x3ff;
+    if ((op === OPCODES.JMP || op === OPCODES.JZ) && arg >= packed.length) {
+      errors.push(`Instruction ${i}: jump target ${arg} is outside the ${packed.length}-instruction program.`);
+    }
+  }
+
+  const instructions = Int16Array.from(packed);
+  return {
+    instructions,
+    linesCompiled: instructions.length,
+    errors,
+    labels,
+    disassembly: disassembleBytecode(instructions),
+  };
+}
+
+/**
+ * Formats a compact uppercase hex + ASCII dump (bounded) for binary asset inspection.
+ */
+export function formatHexDump(bytes: Uint8Array, maxBytes = 128, bytesPerRow = 16): string {
+  const limit = Math.min(bytes.length, Math.max(0, maxBytes));
+  const lines: string[] = [];
+  for (let offset = 0; offset < limit; offset += bytesPerRow) {
+    const addr = offset.toString(16).toUpperCase().padStart(4, '0');
+    const hexParts: string[] = [];
+    let ascii = '';
+    for (let i = 0; i < bytesPerRow; i++) {
+      if (offset + i < limit) {
+        const b = bytes[offset + i];
+        hexParts.push(b.toString(16).toUpperCase().padStart(2, '0'));
+        ascii += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : '.';
+      } else {
+        hexParts.push('  ');
+        ascii += ' ';
+      }
+    }
+    lines.push(`${addr}  ${hexParts.join(' ')}  |${ascii}|`);
+  }
+  return lines.join('\n');
+}
+
 /**
  * Deterministic xorshift32 PRNG for reproducible worlds, loot, and maps.
  */

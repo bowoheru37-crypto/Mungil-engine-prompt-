@@ -19,9 +19,19 @@ import {
   MOVEMENT_STYLE_OPTIONS,
   SKILL_STYLE_OPTIONS,
 } from '../../engine/traitOptions';
+import { assembleMungilAsm, runBytecodeVm } from '../../engine/bytecode';
+import { resolveLocalAiModelBudget } from '../../engine/deviceProfiler';
+import { projectVault } from '../../engine/idbVault';
+import { serializeSandboxWorld, type OpenWorldSandboxState } from '../../engine/openWorldSandbox';
 import { createLevelWorld, getWorldLevelDef } from '../../engine/gameSimulation';
 import { ENGINE_ECOSYSTEM_PROFILES } from '../../engine/githubConnectors';
 import { exportSceneForEngineFamily, githubSyncService } from '../../engine/githubSyncService';
+import { buildStandaloneGameHtml } from '../../engine/standaloneExporter';
+import {
+  createUnifiedGameProjectSpec,
+  encodeMgb3Bundle,
+  encodeS3d1Scene,
+} from '../../engine/unifiedContract';
 import type {
   AiPlayMode,
   ArtStyleId,
@@ -71,6 +81,7 @@ interface EditorParamsDrawerProps {
   onApplyBgmTrack: (track: GeneratedTrackSpec) => void;
   activeGdd?: GeneratedGddPlan | null;
   onPublishToPublic?: () => void;
+  sandboxRef?: React.MutableRefObject<OpenWorldSandboxState>;
 }
 
 function slugifyFilename(input: string, fallback: string): string {
@@ -126,6 +137,7 @@ export function EditorParamsDrawer({
   onApplyBgmTrack,
   activeGdd,
   onPublishToPublic,
+  sandboxRef,
 }: EditorParamsDrawerProps) {
   const [view, setView] = useState<DrawerSubView>('params');
   const [libFilter, setLibFilter] = useState<'all' | 'image' | 'music' | 'video'>('all');
@@ -134,6 +146,12 @@ export function EditorParamsDrawer({
   const [githubBranch, setGithubBranch] = useState('main');
   const [githubBusy, setGithubBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
+  const [asmSource, setAsmSource] = useState(
+    'SET 12\nloop:\nADD 4\nCMP 20\nJZ done\nJMP loop\ndone:\nPLAY 1\nEND'
+  );
+
+  const asmResult = useMemo(() => assembleMungilAsm(asmSource), [asmSource]);
+  const vmRunResult = useMemo(() => runBytecodeVm(asmResult.instructions, 64), [asmResult.instructions]);
 
   const projectSpecV2 = useMemo(() => {
     const parsed = parseGamePromptIntentV2(promptText, traits);
@@ -179,6 +197,33 @@ export function EditorParamsDrawer({
     setStatusMsg(`Exported ${bundle.count} Asset Metadata (${bundle.schema}) · CRC32 ${bundle.crc32}`);
   };
 
+  const aiModelBudget = useMemo(() => resolveLocalAiModelBudget(deviceProfile), [deviceProfile]);
+
+  const unifiedSpec = useMemo(
+    () =>
+      createUnifiedGameProjectSpec({
+        title: gameName,
+        prompt: promptText,
+        seed: projectSpecV2.seed,
+        genreId: sandboxRef?.current ? `open_world_${sandboxRef.current.dimension}` : 'platformer',
+        dimension: sandboxRef?.current?.dimension ?? '3d',
+        styleId: traits.artStyleId,
+        weather,
+        physicsMode,
+        targetFps: deviceProfile.targetFps,
+        traits,
+        sandbox: sandboxRef?.current,
+        npcs: sandboxRef?.current?.npcs?.map((n) => ({
+          id: n.id,
+          name: n.name,
+          role: n.role,
+          mood: n.mood,
+          position: [n.x, n.y, n.z],
+        })),
+      }),
+    [deviceProfile.targetFps, gameName, physicsMode, projectSpecV2.seed, promptText, sandboxRef, traits, weather]
+  );
+
   const handleExportPakArchive = () => {
     soundEngine.playSfx('ui_click');
     const enc = new TextEncoder();
@@ -189,6 +234,46 @@ export function EditorParamsDrawer({
     const pak = encodePakArchive(entries);
     downloadPak(`${slugifyFilename(gameName, 'mungil_game')}.pak`, pak);
     setStatusMsg(`Exported PAK1 binary archive (${pak.length} bytes, ${entries.length} TOC entries)`);
+  };
+
+  const handleExportMgb3Bundle = () => {
+    soundEngine.playSfx('ui_click');
+    const enc = new TextEncoder();
+    const s3d1Bytes = encodeS3d1Scene({
+      seed: unifiedSpec.seed,
+      biome: unifiedSpec.biome,
+      dimension: unifiedSpec.dimension,
+      timeOfDay: sandboxRef?.current?.timeOfDay ?? 14.5,
+      nodes: (sandboxRef?.current?.props ?? []).slice(0, 260).map((p) => ({
+        id: p.id,
+        kind: p.kind,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        rotY: p.rotY,
+        scale: p.scale,
+      })),
+    });
+    const mgb3 = encodeMgb3Bundle([
+      { path: 'project/unified_spec.json', kindTag: 1, data: enc.encode(JSON.stringify(unifiedSpec, null, 2)) },
+      { path: 'scenes/world_main.s3d1', kindTag: 3, data: s3d1Bytes },
+    ]);
+    downloadPak(`${slugifyFilename(gameName, 'mungil_game')}.mgb3`, mgb3);
+    setStatusMsg(`Exported MGB3 native container (${mgb3.length} B · S3D1 scene + Unified v${unifiedSpec.version})`);
+  };
+
+  const handleExportStandaloneHtml = () => {
+    soundEngine.playSfx('settings_save');
+    const out = buildStandaloneGameHtml(unifiedSpec);
+    triggerDownload(out.filename, new Blob([out.html], { type: 'text/html;charset=utf-8' }));
+    setStatusMsg(`Exported Standalone Playable HTML5 (${out.filename} · ${(out.byteSize / 1024).toFixed(1)} KB)`);
+  };
+
+  const handleSaveToVault = async () => {
+    soundEngine.playSfx('settings_save');
+    const res = await projectVault.saveProject(unifiedSpec);
+    const stats = await projectVault.getStats();
+    setStatusMsg(`Saved to ${res.backend.toUpperCase()} Vault (${stats.projectCount} projects · ${stats.assetCount} assets)`);
   };
 
   const handleAutoRepair = () => {
@@ -573,6 +658,9 @@ export function EditorParamsDrawer({
             <div className="font-mono-num mt-1.5 text-[11px] text-(--muted)">
               Size: {quarantine.byteSize} / 524288 B · Max Depth: {quarantine.maxDepth} / 5
             </div>
+            <div className="font-mono-num mt-1 text-[10px] text-sky-300">
+              AI Budget ({aiModelBudget.tier.toUpperCase()}): &le;{aiModelBudget.maxModelRamMb} MB · {aiModelBudget.quantization} · {aiModelBudget.maxContextTokens} ctx
+            </div>
             {quarantine.warnings.length > 0 && (
               <div className="mt-1 text-[11px] text-amber-300">{quarantine.warnings.join(', ')}</div>
             )}
@@ -587,14 +675,43 @@ export function EditorParamsDrawer({
             <span>Validate &amp; Sanitize Spec</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleExportPakArchive}
-            className="touch-btn flex w-full items-center justify-center gap-1.5 rounded-xl bg-(--accent) text-xs font-extrabold text-(--accent-ink)"
-          >
-            <Package className="h-4 w-4" />
-            <span>Export PAK1 Binary Bundle (.pak)</span>
-          </button>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={handleExportMgb3Bundle}
+              className="touch-btn flex items-center justify-center gap-1 rounded-xl bg-(--accent) px-2 text-[11px] font-extrabold text-(--accent-ink)"
+            >
+              <Package className="h-3.5 w-3.5" />
+              <span>Export MGB3 + S3D1</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportStandaloneHtml}
+              className="touch-btn flex items-center justify-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-2 text-[11px] font-extrabold text-emerald-300"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export HTML5 Game</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={handleExportPakArchive}
+              className="touch-btn flex items-center justify-center gap-1 rounded-xl border border-(--border) bg-(--surface-2) px-2 text-[11px] font-bold text-(--text)"
+            >
+              <Package className="h-3.5 w-3.5" />
+              <span>Export PAK1 (.pak)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSaveToVault()}
+              className="touch-btn flex items-center justify-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/10 px-2 text-[11px] font-bold text-sky-300"
+            >
+              <Database className="h-3.5 w-3.5" />
+              <span>Save to IDB Vault</span>
+            </button>
+          </div>
 
           <button
             type="button"
@@ -608,6 +725,48 @@ export function EditorParamsDrawer({
             <Download className="h-3.5 w-3.5" />
             <span>Export Sanitized JSON</span>
           </button>
+
+          {sandboxRef && (
+            <button
+              type="button"
+              onClick={() => {
+                const filename = `${slugifyFilename(gameName, 'open_world')}_sandbox.json`;
+                downloadJsonFile(filename, serializeSandboxWorld(sandboxRef.current));
+                setStatusMsg(`Exported Open World Sandbox snapshot (${sandboxRef.current.props.length} props)`);
+              }}
+              className="touch-btn flex w-full items-center justify-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 text-xs font-bold text-cyan-300"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export Open World Snapshot JSON</span>
+            </button>
+          )}
+
+          {/* Live 16-bit Assembly & VM Bitwise Disassembler */}
+          <div className="space-y-2 rounded-xl border border-(--border) bg-(--surface-2) p-3">
+            <div className="flex items-center justify-between font-bold text-(--text)">
+              <span>16-Bit VM Assembler</span>
+              <span className="font-mono-num text-[10px] text-emerald-400">
+                r0={vmRunResult.registers[0]} · {vmRunResult.steps} steps
+              </span>
+            </div>
+            <textarea
+              aria-label="Mungil Assembly Source"
+              rows={3}
+              value={asmSource}
+              onChange={(e) => setAsmSource(e.target.value)}
+              className="w-full rounded-lg border border-(--border) bg-(--surface) p-2 font-mono-num text-[11px] text-(--text)"
+            />
+            {asmResult.errors.length > 0 && (
+              <div className="text-[10px] text-rose-400">{asmResult.errors.join(' · ')}</div>
+            )}
+            <div className="max-h-24 overflow-y-auto rounded-lg bg-slate-950 p-2 font-mono-num text-[10px] text-sky-300">
+              {asmResult.disassembly.slice(0, 8).map((d) => (
+                <div key={d.pc}>
+                  #{d.pc} {d.hex} [{d.binary}] {d.text}
+                </div>
+              ))}
+            </div>
+          </div>
 
           <div className="space-y-2 rounded-xl border border-(--border) bg-(--surface-2) p-3">
             <div className="font-bold text-(--text)">Multi-Engine Scene Export</div>

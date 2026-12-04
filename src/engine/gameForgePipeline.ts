@@ -301,12 +301,13 @@ export function searchEngineAndAssetReferences(
     .sort((a, b) => b.relevanceScore - a.relevanceScore)
     .slice(0, 5);
 
-  // Camera perspective is not proof of a production 3D renderer. The live game
-  // path here is Canvas 2D with pseudo-3D/Mode-7 presentation.
+  // Return '3D' strictly for genres backed by the real Three.js WebGL renderer (`open_world_3d`).
   const primaryDimension: '2D' | '2.5D' | '3D' = bp
-    ? bp.renderMode === '2D'
-      ? '2D'
-      : '2.5D'
+    ? bp.genreId === 'open_world_3d'
+      ? '3D'
+      : bp.renderMode === '2D'
+        ? '2D'
+        : '2.5D'
     : traits.cameraPerspective === '2d_side_h'
       ? '2D'
       : '2.5D';
@@ -511,6 +512,25 @@ export function compileGddAndSystemsPlan(
           ai: ['No combat AI is required', 'Puzzle state transitions are deterministic'],
           pacing: 'Difficulty increases through rule combinations, not frame-rate-dependent timing.',
           sfx: ['Selection', 'Valid / invalid action', 'Puzzle solved'],
+        };
+      case 'open_world_3d':
+      case 'open_world_2_5d':
+      case 'open_world_2d':
+        return {
+          loop: 'Explore multi-biome procedural terrain → harvest wood, stone & Aether Crystals → snap-build structures with CAD grid alignment → bind custom GLB/SVG/Audio assets → switch seamlessly across 3D, 2.5D & 2D views.',
+          mechanics: [
+            'Continuous multi-octave heightfield terrain with quadrant biomes',
+            'CAD grid-snapped building/editing & resource harvesting',
+            'Live 3D WebGL (Three.js), 2.5D Isometric, and 2D Top-Down sandbox parity',
+            'Safe client-side GLB, SVG, PNG/WEBP, and OGG/MP3/WEBM asset binding',
+          ],
+          hazards: [['Cliff ridges & Sanctuary approach'], ['Ruins & Cyber sector perimeter'], ['Volcanic & Coastal frontier']],
+          hud: ['Coordinates & local biome', 'Wood / Stone / Crystal inventory', 'CAD grid snap & dimension switcher', 'Compact build hotbar'],
+          keyboard: ['WASD / Arrows: move', 'Space: jump', 'E: build prop', 'F: gather / harvest', 'Q / X: remove prop', '1-8: select prefab'],
+          touch: 'Smooth mobile D-pad / thumbstick with separated Gather, Build, Jump, and Dimension buttons.',
+          ai: ['Companion drone tracks player over continuous terrain heightfield', 'Bounded prop collision and harvest state'],
+          pacing: 'Self-paced creative exploration & construction across day-night lighting cycles.',
+          sfx: ['Footstep & terrain harvest cues', 'CAD snap placement chime', 'Shard crystal resonance'],
         };
       case 'rpg':
         return {

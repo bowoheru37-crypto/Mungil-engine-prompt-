@@ -26,6 +26,7 @@ import { EditorImageGenerator } from './editor/EditorImageGenerator';
 import { EditorMusicGenerator } from './editor/EditorMusicGenerator';
 import { EditorParamsDrawer } from './editor/EditorParamsDrawer';
 import { EditorVideoGenerator } from './editor/EditorVideoGenerator';
+import type { OpenWorldSandboxState, SandboxCustomAssetSlot } from '../engine/openWorldSandbox';
 
 class GeneratorErrorBoundary extends Component<{ children: ReactNode; tabName: string }, { hasError: boolean }> {
   constructor(props: { children: ReactNode; tabName: string }) {
@@ -89,6 +90,8 @@ interface StudioWorkspaceProps {
   setAiMode: (m: AiPlayMode) => void;
   activeGdd?: GeneratedGddPlan | null;
   onPublishToPublic?: () => void;
+  sandboxRef?: React.MutableRefObject<OpenWorldSandboxState>;
+  onBindSandboxAsset?: (slot: SandboxCustomAssetSlot) => void;
   onBackToLanding: () => void;
   onLaunchGame: (lvl?: 1 | 2 | 3) => void;
 }
@@ -134,6 +137,7 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
       onApplyBgmTrack={props.onApplyBgmTrack}
       activeGdd={props.activeGdd}
       onPublishToPublic={props.onPublishToPublic}
+      sandboxRef={props.sandboxRef}
     />
   );
 
@@ -230,6 +234,7 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
                 onApplyCharacter={props.setCustomCharacter}
                 cameraPreset={props.cameraPreset}
                 onSaveAsset={props.onSaveLibraryAsset}
+                onBindSandboxAsset={props.onBindSandboxAsset}
               />
             )}
 

@@ -52,6 +52,7 @@ interface LandingPageProps {
   onContinueSaved?: () => void;
   onGenerateGame: () => void;
   onStartPlay: () => void;
+  onLaunchOpenWorld?: (dim: '3d' | '2.5d' | '2d') => void;
   onOpenEditor: (tab?: EditorGeneratorTab) => void;
   userLibrary: PublishedGameEntry[];
   publicLibrary: PublishedGameEntry[];
@@ -82,6 +83,7 @@ export function LandingPage({
   onContinueSaved,
   onGenerateGame,
   onStartPlay,
+  onLaunchOpenWorld,
   onOpenEditor,
   userLibrary,
   publicLibrary,
@@ -308,8 +310,42 @@ export function LandingPage({
                 className="w-full resize-none rounded-xl border border-(--border) bg-(--surface-2) p-3 text-sm text-(--text) outline-none focus:border-(--accent)"
               />
 
-              {/* Scenario Quick Fillers */}
+              {/* Scenario Quick Fillers + Open World Sandboxes */}
               <div className="mt-3 flex flex-wrap gap-2">
+                {onLaunchOpenWorld && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playSfx('ui_click');
+                        onLaunchOpenWorld('3d');
+                      }}
+                      className="touch-btn rounded-xl border border-amber-400/60 bg-amber-400/15 px-3 py-1.5 text-xs font-extrabold text-amber-300 transition hover:bg-amber-400/25"
+                    >
+                      Open World 3D Sandbox
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playSfx('ui_click');
+                        onLaunchOpenWorld('2.5d');
+                      }}
+                      className="touch-btn rounded-xl border border-sky-400/50 bg-sky-400/15 px-3 py-1.5 text-xs font-extrabold text-sky-300 transition hover:bg-sky-400/25"
+                    >
+                      Open World 2.5D Sandbox
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playSfx('ui_click');
+                        onLaunchOpenWorld('2d');
+                      }}
+                      className="touch-btn rounded-xl border border-emerald-400/50 bg-emerald-400/15 px-3 py-1.5 text-xs font-extrabold text-emerald-300 transition hover:bg-emerald-400/25"
+                    >
+                      Open World 2D Sandbox
+                    </button>
+                  </>
+                )}
                 {PROMPT_SCENARIO_PRESETS.map((preset) => (
                   <button
                     key={preset.id}

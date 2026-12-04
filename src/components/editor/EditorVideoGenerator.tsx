@@ -12,6 +12,7 @@ import {
 import { soundEngine } from '../../engine/audio';
 import { composeMovieFromPrompt } from '../../engine/generators';
 import { renderMode7Horizon, renderRaycastCorridor } from '../../engine/pseudo3d';
+import { parseUniversalAssetBytes, type UniversalParsedAsset } from '../../engine/universalAssetImporter';
 import {
   ART_STYLE_SHORT_OPTIONS,
   BEHAVIOR_STYLE_OPTIONS,
@@ -70,6 +71,35 @@ export function EditorVideoGenerator({
   const [timelineTime, setTimelineTime] = useState(0);
   const [recording, setRecording] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
+  const [importedVideo, setImportedVideo] = useState<{ meta: UniversalParsedAsset; url: string } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (importedVideo?.url) URL.revokeObjectURL(importedVideo.url);
+    };
+  }, [importedVideo]);
+
+  const handleImportWebm = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const parsed = parseUniversalAssetBytes(file.name, bytes);
+    if (importedVideo?.url) URL.revokeObjectURL(importedVideo.url);
+    const url = URL.createObjectURL(new Blob([bytes], { type: parsed.mediaInfo?.mimeType || 'video/webm' }));
+    setImportedVideo({ meta: parsed, url });
+    setStatusMsg(`Imported video clip: ${parsed.summary}`);
+    onSaveAsset({
+      id: `vid_imp_${Date.now()}`,
+      mediaKind: 'video',
+      subKind: 'upload_video',
+      title: parsed.fileName,
+      prompt: promptText,
+      seed,
+      createdAt: new Date().toISOString(),
+      traits,
+      payload: parsed,
+    });
+  };
 
   const [cutsceneSpec, setCutsceneSpec] = useState<GeneratedCutsceneSpec>(() =>
     composeMovieFromPrompt(
@@ -406,6 +436,25 @@ export function EditorVideoGenerator({
             </button>
           </div>
           {statusMsg && <div className="mt-2 text-xs font-semibold text-(--accent)">{statusMsg}</div>}
+
+          <div className="mt-3 rounded-xl border border-(--border) bg-(--surface-2) p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-(--text)">Upload Video Clip (.WEBM)</span>
+              {importedVideo && (
+                <span className="font-mono-num text-[10px] text-cyan-300">{importedVideo.meta.summary}</span>
+              )}
+            </div>
+            <input
+              type="file"
+              aria-label="Import WebM Video File"
+              accept=".webm,video/webm"
+              onChange={handleImportWebm}
+              className="block w-full text-xs text-(--muted) file:mr-3 file:rounded-lg file:border-0 file:bg-(--surface) file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-(--text)"
+            />
+            {importedVideo && (
+              <video controls src={importedVideo.url} className="max-h-44 w-full rounded-lg bg-slate-950" />
+            )}
+          </div>
         </div>
 
         {/* Dynamic Video & Trait Parameters */}
