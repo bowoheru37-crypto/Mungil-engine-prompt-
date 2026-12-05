@@ -133,7 +133,11 @@ export function drawCharacter3DStack(
             : 0;
   ctx.translate(0, bob);
 
-  if (opts.customChar?.customUploadAvatar && opts.customChar.spriteGrid.length > 0) {
+  if (
+    opts.customChar?.customUploadAvatar &&
+    ((opts.customChar.preserveOriginalGraphics && Boolean(opts.customChar.originalImageDataUrl)) ||
+      opts.customChar.spriteGrid.length > 0)
+  ) {
     ctx.save();
     ctx.scale(opts.facing, 1);
     drawUploadedPixelCrest(ctx, size * 1.25, opts.customChar, m);
@@ -437,8 +441,9 @@ export function renderMesh3DPreview(
   } else {
     updateCameraModeBFollow34(cam, 0, 0.9, 0, 1);
     cam.eyeX = 0;
-    cam.eyeY = 2.6;
-    cam.eyeZ = 4.2;
+    cam.eyeY = 1.65;
+    cam.eyeZ = 3.35;
+    cam.targetY = 0.9;
   }
 
   computeLookAtMatrix(PREVIEW_VIEW_MAT, cam.eyeX, cam.eyeY, cam.eyeZ, cam.targetX, cam.targetY, cam.targetZ);
@@ -531,9 +536,9 @@ export function renderMesh3DPreview(
       ctx.globalAlpha = Math.max(0.25, item.lambert * (1 - item.fog * 0.5));
       ctx.fill();
     }
-    ctx.globalAlpha = opts.wireframe ? 0.9 : 0.35;
+    ctx.globalAlpha = opts.wireframe ? 0.9 : activeTris.length > 180 ? 0.12 : 0.35;
     ctx.strokeStyle = opts.wireframe ? '#38bdf8' : '#0f172a';
-    ctx.lineWidth = opts.wireframe ? 1.2 : 0.75;
+    ctx.lineWidth = opts.wireframe ? 1.2 : activeTris.length > 180 ? 0.5 : 0.75;
     ctx.stroke();
   }
   ctx.globalAlpha = 1;

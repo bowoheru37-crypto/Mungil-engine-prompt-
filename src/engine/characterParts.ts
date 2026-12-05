@@ -719,8 +719,32 @@ export function drawAuraAccessoryLayer(
   }
 }
 
+const UPLOADED_CHAR_IMG_CACHE = new Map<string, HTMLImageElement>();
+const MAX_UPLOADED_IMG_CACHE = 8;
+
+export function getOrLoadUploadedImage(dataUrl: string): HTMLImageElement | null {
+  if (typeof Image === 'undefined' || !dataUrl.startsWith('data:image/')) return null;
+  const cached = UPLOADED_CHAR_IMG_CACHE.get(dataUrl);
+  if (cached) {
+    // Refresh LRU order
+    UPLOADED_CHAR_IMG_CACHE.delete(dataUrl);
+    UPLOADED_CHAR_IMG_CACHE.set(dataUrl, cached);
+    return cached;
+  }
+  if (UPLOADED_CHAR_IMG_CACHE.size >= MAX_UPLOADED_IMG_CACHE) {
+    const oldestKey = UPLOADED_CHAR_IMG_CACHE.keys().next().value;
+    if (oldestKey) UPLOADED_CHAR_IMG_CACHE.delete(oldestKey);
+  }
+  const img = new Image();
+  img.src = dataUrl;
+  UPLOADED_CHAR_IMG_CACHE.set(dataUrl, img);
+  return img;
+}
+
 /**
- * Renders uploaded 12x12 bitmap character mask onto hero torso/crest when equipped from Upload AI.
+ * Renders uploaded character avatar onto hero slot:
+ * - Lossless exact aspect-preserved graphic when `preserveOriginalGraphics && originalImageDataUrl` is present
+ * - Quantized 12x12 bitmap fallback when stylized pixel mode or still decoding
  */
 export function drawUploadedPixelCrest(
   ctx: CanvasRenderingContext2D,
@@ -728,7 +752,28 @@ export function drawUploadedPixelCrest(
   customChar: GeneratedCharacterSpec,
   m: CharacterRenderMetrics
 ): void {
-  if (!customChar.customUploadAvatar || !Array.isArray(customChar.spriteGrid) || customChar.spriteGrid.length === 0) {
+  if (!customChar.customUploadAvatar) {
+    return;
+  }
+
+  if (customChar.preserveOriginalGraphics && customChar.originalImageDataUrl) {
+    const img = getOrLoadUploadedImage(customChar.originalImageDataUrl);
+    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const rawW = customChar.originalWidth || img.naturalWidth || 128;
+      const rawH = customChar.originalHeight || img.naturalHeight || 128;
+      const aspect = Math.max(0.35, Math.min(2.4, rawW / Math.max(1, rawH)));
+      const targetH = size * 1.48;
+      const targetW = targetH * aspect;
+      const footY = size * 0.56;
+      const prevSmooth = ctx.imageSmoothingEnabled;
+      ctx.imageSmoothingEnabled = !(customChar.artStyleId === 'pixel' && rawW <= 64 && rawH <= 64);
+      ctx.drawImage(img, -targetW * 0.5, footY - targetH, targetW, targetH);
+      ctx.imageSmoothingEnabled = prevSmooth;
+      return;
+    }
+  }
+
+  if (!Array.isArray(customChar.spriteGrid) || customChar.spriteGrid.length === 0) {
     return;
   }
   const rows = customChar.spriteGrid.length;

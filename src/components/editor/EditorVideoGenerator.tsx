@@ -1,4 +1,4 @@
-import { Download, Film, Pause, Play, Sparkles, Video } from 'lucide-react';
+import { Box, Download, Film, Pause, Play, Sparkles, Upload, Video } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import {
@@ -10,9 +10,16 @@ import {
   getStyleSpec,
 } from '../../engine/artStyles';
 import { soundEngine } from '../../engine/audio';
+import { createDeviceProfile } from '../../engine/deviceProfiler';
+import { createLevelWorld, type GameWorld } from '../../engine/gameSimulation';
 import { composeMovieFromPrompt } from '../../engine/generators';
+import {
+  FANTASY_VFX_SHADER_PRESETS,
+  getFantasyVfxPreset,
+  inspectVideoBinaryHeader,
+  motionCurveToMovementStates,
+} from '../../engine/mediaProcessors';
 import { renderMode7Horizon, renderRaycastCorridor } from '../../engine/pseudo3d';
-import { parseUniversalAssetBytes, type UniversalParsedAsset } from '../../engine/universalAssetImporter';
 import {
   ART_STYLE_SHORT_OPTIONS,
   BEHAVIOR_STYLE_OPTIONS,
@@ -25,12 +32,16 @@ import type {
   ArtStyleId,
   AudiovisualAssetItem,
   EnhancedCutsceneConfig,
+  FantasyVfxShaderSpec,
   GeneratedCharacterSpec,
   GeneratedCutsceneSpec,
   PromptGenerationTraits,
   StyleOverrides,
+  VideoBinaryHeaderInfo,
+  VideoMotionAnalysis,
   WeatherKind,
 } from '../../engine/types';
+import { OpenWorldViewport } from '../OpenWorldViewport';
 
 interface EditorVideoGeneratorProps {
   promptText: string;
@@ -40,6 +51,8 @@ interface EditorVideoGeneratorProps {
   customPalettes: Partial<Record<ArtStyleId, string[]>>;
   styleOverrides: StyleOverrides;
   customCharacter: GeneratedCharacterSpec | null;
+  activeVfxShader?: FantasyVfxShaderSpec;
+  onSelectVfxShader?: (shader: FantasyVfxShaderSpec) => void;
   onSaveAsset: (item: AudiovisualAssetItem) => void;
 }
 
@@ -61,6 +74,8 @@ export function EditorVideoGenerator({
   customPalettes,
   styleOverrides,
   customCharacter,
+  activeVfxShader,
+  onSelectVfxShader,
   onSaveAsset,
 }: EditorVideoGeneratorProps) {
   const [seed, setSeed] = useState(777);
@@ -70,36 +85,17 @@ export function EditorVideoGenerator({
   const [playing, setPlaying] = useState(true);
   const [timelineTime, setTimelineTime] = useState(0);
   const [recording, setRecording] = useState(false);
+  const [stageMode, setStageMode] = useState<'sequencer' | 'world3d'>('sequencer');
   const [statusMsg, setStatusMsg] = useState('');
-  const [importedVideo, setImportedVideo] = useState<{ meta: UniversalParsedAsset; url: string } | null>(null);
+  const [localShader, setLocalShader] = useState<FantasyVfxShaderSpec>(
+    () => activeVfxShader ?? getFantasyVfxPreset(traits.skillStyle)
+  );
+  const [videoInfo, setVideoInfo] = useState<VideoBinaryHeaderInfo | null>(null);
+  const [motionAnalysis, setMotionAnalysis] = useState<VideoMotionAnalysis | null>(null);
+  const currentShader = activeVfxShader ?? localShader;
 
-  useEffect(() => {
-    return () => {
-      if (importedVideo?.url) URL.revokeObjectURL(importedVideo.url);
-    };
-  }, [importedVideo]);
-
-  const handleImportWebm = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const parsed = parseUniversalAssetBytes(file.name, bytes);
-    if (importedVideo?.url) URL.revokeObjectURL(importedVideo.url);
-    const url = URL.createObjectURL(new Blob([bytes], { type: parsed.mediaInfo?.mimeType || 'video/webm' }));
-    setImportedVideo({ meta: parsed, url });
-    setStatusMsg(`Imported video clip: ${parsed.summary}`);
-    onSaveAsset({
-      id: `vid_imp_${Date.now()}`,
-      mediaKind: 'video',
-      subKind: 'upload_video',
-      title: parsed.fileName,
-      prompt: promptText,
-      seed,
-      createdAt: new Date().toISOString(),
-      traits,
-      payload: parsed,
-    });
-  };
+  const previewWorldRef = useRef<GameWorld | null>(createLevelWorld(1, undefined, 'platformer'));
+  const previewProfileRef = useRef(createDeviceProfile('eco', true));
 
   const [cutsceneSpec, setCutsceneSpec] = useState<GeneratedCutsceneSpec>(() =>
     composeMovieFromPrompt(
@@ -139,9 +135,15 @@ export function EditorVideoGenerator({
       if (playing) {
         playTimeRef.current = (playTimeRef.current + stepSec) % Math.max(1.2, cutsceneSpec.durationSec);
         setTimelineTime(playTimeRef.current);
+        if (stageMode === 'world3d' && previewWorldRef.current) {
+          const pw = previewWorldRef.current;
+          pw.player.x = 320 + Math.sin(playTimeRef.current * 1.1) * 140;
+          pw.player.facing = Math.cos(playTimeRef.current * 1.1) >= 0 ? 1 : -1;
+        }
       } else {
         playTimeRef.current = timelineTime;
       }
+      if (stageMode === 'world3d') return;
 
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -215,17 +217,33 @@ export function EditorVideoGenerator({
         skillStyle: traits.skillStyle,
       });
 
-      // Dynamic skill VFX overlay
+      // Dynamic Fantasy Shader & Skill VFX overlay
+      ctx.save();
+      ctx.globalCompositeOperation = currentShader.blendMode === 'screen' ? 'screen' : 'lighter';
+      const particleTotal = Math.min(18, currentShader.particleCount);
+      for (let i = 0; i < particleTotal; i++) {
+        const ang = t * 2.4 + (i / particleTotal) * Math.PI * 2;
+        const rad = 22 + ((t * 36 + i * 7) % 34);
+        const px = heroX + Math.cos(ang) * rad;
+        const py = heroY - 8 + Math.sin(ang) * rad * 0.65;
+        ctx.fillStyle = i % 2 === 0 ? currentShader.primaryColor : currentShader.secondaryColor;
+        ctx.globalAlpha = activeKf?.pose === 'attack' || activeKf?.effect !== 'none' ? 0.8 : 0.32;
+        ctx.beginPath();
+        ctx.arc(px, py, i % 3 === 0 ? 3.2 : 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
       if (activeKf?.pose === 'attack' || activeKf?.effect === 'burst' || activeKf?.effect === 'flash') {
-        ctx.strokeStyle = p[6];
+        ctx.strokeStyle = currentShader.primaryColor;
         ctx.lineWidth = 2.5;
         if (traits.skillStyle === 'arcane_orb') {
-          ctx.fillStyle = '#38bdf8';
+          ctx.fillStyle = currentShader.primaryColor;
           ctx.beginPath();
           ctx.arc(heroX + 46 + ((t * 110) % 90), heroY - 6, 8, 0, Math.PI * 2);
           ctx.fill();
         } else if (traits.skillStyle === 'rapid_kunai') {
-          ctx.fillStyle = '#fde047';
+          ctx.fillStyle = currentShader.secondaryColor;
           for (let k = -1; k <= 1; k++) {
             const kx = heroX + 42 + ((t * 150) % 100);
             const ky = heroY - 6 + k * 12;
@@ -272,7 +290,7 @@ export function EditorVideoGenerator({
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [cameraMotion, customCharacter, customPalettes, cutsceneSpec, dimension, fps, playing, styleOverrides, timelineTime, traits]);
+  }, [cameraMotion, currentShader, customCharacter, customPalettes, cutsceneSpec, dimension, fps, playing, stageMode, styleOverrides, timelineTime, traits]);
 
   const handleGenerateVideo = () => {
     const nextSeed = (seed + 53) % 9999;
@@ -334,6 +352,114 @@ export function EditorVideoGenerator({
     }
   };
 
+  const handleVideoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const buf = reader.result as ArrayBuffer;
+      const bytes = new Uint8Array(buf);
+      const header = inspectVideoBinaryHeader(bytes, file.name);
+      setVideoInfo(header);
+
+      const applyCurve = (energies: number[], dur: number, w: number, h: number) => {
+        const analysis = motionCurveToMovementStates(energies, file.name, header.format, dur, w, h, weather);
+        setMotionAnalysis(analysis);
+        setCutsceneSpec(analysis.cutscene);
+        playTimeRef.current = 0;
+        setTimelineTime(0);
+        setPlaying(true);
+        soundEngine.playSfx('settings_save');
+        setStatusMsg(
+          `${header.note} -> Extracted ${analysis.generatedStates.length} Movement States (${analysis.generatedStates.join(' -> ')})`
+        );
+      };
+
+      // Byte-entropy fallback curve
+      const fallbackCurve = (): number[] => {
+        const out: number[] = [];
+        const n = 6;
+        for (let i = 0; i < n; i++) {
+          const sample = bytes[Math.min(bytes.length - 1, Math.floor((i / n) * bytes.length))] ?? 120;
+          out.push(Number(((sample % 90) / 100 + 0.1).toFixed(2)));
+        }
+        return out;
+      };
+
+      // Attempt HTML5 <video> frame delta extraction
+      if (typeof document !== 'undefined') {
+        const objUrl = URL.createObjectURL(file);
+        const vid = document.createElement('video');
+        vid.muted = true;
+        vid.playsInline = true;
+        vid.preload = 'metadata';
+
+        const cleanup = () => {
+          URL.revokeObjectURL(objUrl);
+          vid.removeAttribute('src');
+        };
+
+        vid.onerror = () => {
+          cleanup();
+          applyCurve(fallbackCurve(), 4.2, header.width || 480, header.height || 270);
+        };
+
+        vid.onloadedmetadata = async () => {
+          try {
+            const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? Math.min(20, vid.duration) : 4.2;
+            const cw = 48;
+            const ch = 27;
+            const c = document.createElement('canvas');
+            c.width = cw;
+            c.height = ch;
+            const ctx = c.getContext('2d');
+            if (!ctx) {
+              cleanup();
+              applyCurve(fallbackCurve(), dur, vid.videoWidth || 480, vid.videoHeight || 270);
+              return;
+            }
+            const timestamps = [0.08, 0.24, 0.42, 0.58, 0.76, 0.9].map((f) => f * dur);
+            let prevData: Uint8ClampedArray | null = null;
+            const energies: number[] = [];
+            for (const ts of timestamps) {
+              await new Promise<void>((resolve) => {
+                const onSeek = () => {
+                  vid.removeEventListener('seeked', onSeek);
+                  resolve();
+                };
+                vid.addEventListener('seeked', onSeek);
+                vid.currentTime = ts;
+                window.setTimeout(resolve, 250);
+              });
+              ctx.drawImage(vid, 0, 0, cw, ch);
+              const px = ctx.getImageData(0, 0, cw, ch).data;
+              if (!prevData) {
+                energies.push(0.22);
+              } else {
+                let diffSum = 0;
+                for (let k = 0; k < px.length; k += 4) {
+                  diffSum += Math.abs(px[k] - prevData[k]) + Math.abs(px[k + 1] - prevData[k + 1]);
+                }
+                const norm = Math.min(0.98, diffSum / ((cw * ch) * 110));
+                energies.push(Number(norm.toFixed(2)));
+              }
+              prevData = new Uint8ClampedArray(px);
+            }
+            cleanup();
+            applyCurve(energies, dur, vid.videoWidth || 480, vid.videoHeight || 270);
+          } catch {
+            cleanup();
+            applyCurve(fallbackCurve(), 4.2, 480, 270);
+          }
+        };
+        vid.src = objUrl;
+      } else {
+        applyCurve(fallbackCurve(), 4.2, 480, 270);
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  };
+
   const handleSaveToLibrary = () => {
     soundEngine.playSfx('ui_click');
     onSaveAsset({
@@ -357,25 +483,66 @@ export function EditorVideoGenerator({
           <Film className="h-4 w-4 text-(--accent)" />
           <span>Dynamic Cutscene &amp; VFX Motion Sequencer ({dimension} · {fps} FPS)</span>
         </div>
-        <button
-          type="button"
-          onClick={handleGenerateVideo}
-          className="touch-btn inline-flex items-center gap-1.5 rounded-xl bg-(--accent) px-4 text-xs font-extrabold text-(--accent-ink)"
-        >
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>Generate Video</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-xl border border-(--border) bg-(--surface-2) p-0.5">
+            <button
+              type="button"
+              onClick={() => setStageMode('sequencer')}
+              className={`touch-btn rounded-lg px-2.5 text-[11px] font-bold ${
+                stageMode === 'sequencer' ? 'bg-(--accent) text-(--accent-ink)' : 'text-(--text)'
+              }`}
+            >
+              Sequencer
+            </button>
+            <button
+              type="button"
+              onClick={() => setStageMode('world3d')}
+              className={`touch-btn inline-flex items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold ${
+                stageMode === 'world3d' ? 'bg-(--accent) text-(--accent-ink)' : 'text-(--text)'
+              }`}
+            >
+              <Box className="h-3 w-3" />
+              <span>3D World</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={handleGenerateVideo}
+            className="touch-btn inline-flex items-center gap-1.5 rounded-xl bg-(--accent) px-4 text-xs font-extrabold text-(--accent-ink)"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Generate Video</span>
+          </button>
+        </div>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-12">
         {/* Video Viewport + Timeline Scrubber */}
         <div className="rounded-2xl border border-(--border) bg-(--surface) p-4 lg:col-span-7">
-          <canvas
-            ref={canvasRef}
-            width={512}
-            height={300}
-            className="aspect-[512/300] w-full rounded-xl border border-(--border) bg-slate-950"
-          />
+          {stageMode === 'world3d' ? (
+            <div className="aspect-[512/300] w-full overflow-hidden rounded-xl border border-(--border) bg-slate-950">
+              <OpenWorldViewport
+                worldRefExternal={previewWorldRef}
+                shellState="playing"
+                styleId={traits.artStyleId}
+                customPalettes={customPalettes}
+                styleOverrides={styleOverrides}
+                cameraPreset={cameraMotion === 'orbit' ? 'iso_fixed' : 'follow_3_4'}
+                weather={weather}
+                deviceProfile={previewProfileRef.current}
+                customCharacter={customCharacter}
+                aiMode="coop"
+                vfxShader={currentShader}
+              />
+            </div>
+          ) : (
+            <canvas
+              ref={canvasRef}
+              width={512}
+              height={300}
+              className="aspect-[512/300] w-full rounded-xl border border-(--border) bg-slate-950"
+            />
+          )}
 
           <div className="mt-3 flex items-center gap-3">
             <button
@@ -408,6 +575,35 @@ export function EditorVideoGenerator({
             </span>
           </div>
 
+          {/* Import Video (.mp4, .avi, .webm, .mov, .mkv) -> Movement States */}
+          <div className="mt-3 space-y-2 rounded-xl border border-(--border) bg-(--surface-2) p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-extrabold text-(--text)">
+                Extract Movement States from Video (.mp4, .avi, .webm, .mov)
+              </div>
+              <label className="touch-btn inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-(--border) bg-(--surface) px-3 text-[11px] font-bold text-(--accent) hover:border-(--accent)">
+                <Upload className="h-3.5 w-3.5" />
+                <span>Upload Video</span>
+                <input
+                  type="file"
+                  accept="video/*,.mp4,.avi,.webm,.mov,.mkv"
+                  onChange={handleVideoUpload}
+                  className="hidden"
+                />
+              </label>
+            </div>
+            {(videoInfo || motionAnalysis) && (
+              <div className="text-[11px] text-(--muted)">
+                {videoInfo && <div className="font-mono-num text-(--text)">{videoInfo.note}</div>}
+                {motionAnalysis && (
+                  <div className="mt-1 font-mono-num text-emerald-400">
+                    States: {motionAnalysis.generatedStates.join(' → ')}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Action Toolbar */}
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <button
@@ -436,25 +632,6 @@ export function EditorVideoGenerator({
             </button>
           </div>
           {statusMsg && <div className="mt-2 text-xs font-semibold text-(--accent)">{statusMsg}</div>}
-
-          <div className="mt-3 rounded-xl border border-(--border) bg-(--surface-2) p-3 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-(--text)">Upload Video Clip (.WEBM)</span>
-              {importedVideo && (
-                <span className="font-mono-num text-[10px] text-cyan-300">{importedVideo.meta.summary}</span>
-              )}
-            </div>
-            <input
-              type="file"
-              aria-label="Import WebM Video File"
-              accept=".webm,video/webm"
-              onChange={handleImportWebm}
-              className="block w-full text-xs text-(--muted) file:mr-3 file:rounded-lg file:border-0 file:bg-(--surface) file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-(--text)"
-            />
-            {importedVideo && (
-              <video controls src={importedVideo.url} className="max-h-44 w-full rounded-lg bg-slate-950" />
-            )}
-          </div>
         </div>
 
         {/* Dynamic Video & Trait Parameters */}
@@ -596,6 +773,31 @@ export function EditorVideoGenerator({
               </select>
             </label>
           </div>
+
+          <label className="block space-y-1">
+            <span className="text-[11px] font-bold text-(--muted)">Fantasy VFX &amp; GLSL Shader</span>
+            <select
+              value={currentShader.id}
+              onChange={(e) => {
+                const found = FANTASY_VFX_SHADER_PRESETS.find((s) => s.id === e.target.value);
+                if (found) {
+                  setLocalShader(found);
+                  onSelectVfxShader?.(found);
+                  setStatusMsg(`Equipped Fantasy Shader: ${found.name}`);
+                }
+              }}
+              className="touch-btn w-full rounded-xl border border-(--border) bg-(--surface-2) px-2.5 text-xs font-semibold text-(--text)"
+            >
+              {FANTASY_VFX_SHADER_PRESETS.map((fx) => (
+                <option key={fx.id} value={fx.id}>
+                  {fx.name} ({fx.particleCount} particles)
+                </option>
+              ))}
+            </select>
+            <div className="rounded-lg bg-slate-950 p-2 font-mono text-[10px] leading-relaxed text-sky-300">
+              {currentShader.glslFragmentSnippet}
+            </div>
+          </label>
         </div>
       </div>
     </div>

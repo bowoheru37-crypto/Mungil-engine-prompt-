@@ -1,41 +1,62 @@
-/**
- * Session-scoped generation seeds.
- * Default builds vary between runs; an explicit seed remains the replay key.
- * The monotonic counter prevents duplicates within this module lifetime until wrap.
- */
-let sessionCounter = 0;
+import { createXorshift32, fnv1a32, fnv1a32Hex } from './binaryFoundation';
 
-function createSessionSalt(): number {
-  const word = new Uint32Array(1);
-  try {
-    if (globalThis.crypto?.getRandomValues) {
-      globalThis.crypto.getRandomValues(word);
-      if (word[0] !== 0) return word[0] >>> 0;
-    }
-  } catch {
-    // Non-cryptographic fallback for insecure or older browser contexts.
-  }
-  const time = Date.now() >>> 0;
-  const entropy = Math.floor(Math.random() * 0x1_0000_0000) >>> 0;
-  return (time ^ entropy ^ 0x9e3779b9) >>> 0 || 0x6d2b79f5;
+export interface SessionSeedBundle {
+  masterSeed: number;
+  seedHex: string;
+  worldSeed: number;
+  npcSeed: number;
+  audioSeed: number;
+  lootSeed: number;
 }
 
-const sessionSalt = createSessionSalt();
+/**
+ * Deterministic 32-bit FNV-1a + Murmur-style avalanche mixer for reproducible sessions.
+ */
+export function mixSeed32(baseSeed: number, salt: number): number {
+  let h = (baseSeed ^ Math.imul(salt | 0, 0x9e3779b1)) >>> 0;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return (h >>> 0) || 1;
+}
 
-/** Returns a non-zero uint32 seed unique within this session/module lifetime. */
-export function createSessionSeed(): number {
-  // Every operation below is a permutation over uint32 values. Skip the single
-  // zero result rather than replacing it with a constant that could collide.
-  let value = 0;
-  do {
-    sessionCounter = (sessionCounter + 1) >>> 0;
-    if (sessionCounter === 0) sessionCounter = 1;
-    value = (sessionSalt + Math.imul(sessionCounter, 0x9e3779b1)) >>> 0;
-    value ^= value >>> 16;
-    value = Math.imul(value, 0x7feb352d) >>> 0;
-    value ^= value >>> 15;
-    value = Math.imul(value, 0x846ca68b) >>> 0;
-    value ^= value >>> 16;
-  } while ((value >>> 0) === 0);
-  return value >>> 0;
+export function deriveSessionSeed(prompt: string, explicitSeed?: number): SessionSeedBundle {
+  const normalized = prompt.trim().toLowerCase() || 'mungil-dawn-guardian';
+  const masterSeed =
+    typeof explicitSeed === 'number' && Number.isFinite(explicitSeed) && explicitSeed !== 0
+      ? (explicitSeed >>> 0)
+      : fnv1a32(normalized) || 404;
+
+  return {
+    masterSeed,
+    seedHex: fnv1a32Hex(`${normalized}:${masterSeed}`),
+    worldSeed: mixSeed32(masterSeed, 0x101),
+    npcSeed: mixSeed32(masterSeed, 0x202),
+    audioSeed: mixSeed32(masterSeed, 0x303),
+    lootSeed: mixSeed32(masterSeed, 0x404),
+  };
+}
+
+export function deriveChunkSeed(worldSeed: number, cx: number, cz: number): number {
+  const xMix = Math.imul((cx | 0) + 0x7f4a7c15, 374761393);
+  const zMix = Math.imul((cz | 0) + 0x1b873593, 668265263);
+  return mixSeed32(worldSeed, xMix ^ zMix);
+}
+
+export function createDeterministicStream(seed: number): {
+  next: () => number;
+  range: (min: number, max: number) => number;
+  int: (minInclusive: number, maxInclusive: number) => number;
+  pick: <T>(items: readonly T[]) => T;
+} {
+  const rng = createXorshift32(seed, { defaultSeed: 133742 });
+  return {
+    next: rng,
+    range: (min: number, max: number) => min + (max - min) * rng(),
+    int: (minInclusive: number, maxInclusive: number) =>
+      minInclusive + Math.floor(rng() * (Math.max(minInclusive, maxInclusive) - minInclusive + 1)),
+    pick: <T>(items: readonly T[]): T => items[Math.floor(rng() * items.length) % items.length],
+  };
 }

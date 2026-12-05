@@ -1,4 +1,4 @@
-import { ArrowLeft, Film, Image, Music, Play, Sliders, X } from 'lucide-react';
+import { ArrowLeft, Film, Image, Music, Play, Sliders, Wand2, X } from 'lucide-react';
 import { Component, useState, type ReactNode } from 'react';
 
 import { soundEngine } from '../engine/audio';
@@ -7,12 +7,18 @@ import type {
   AiPlayMode,
   ArtStyleId,
   AudiovisualAssetItem,
+  Camera3DPresetId,
+  CustomFeatureModuleResult,
   DeviceProfile,
   DeviceTierId,
   EditorGeneratorTab,
+  EventSheetRule,
+  FantasyVfxShaderSpec,
   GeneratedCharacterSpec,
   GeneratedGddPlan,
+  GeneratedMesh3DSpec,
   GeneratedTrackSpec,
+  GenreTemplate,
   LanguageCode,
   PhysicsMode,
   PromptGenerationTraits,
@@ -20,13 +26,12 @@ import type {
   StyleOverrides,
   TouchControlConfig,
   WeatherKind,
-  Camera3DPresetId,
 } from '../engine/types';
 import { EditorImageGenerator } from './editor/EditorImageGenerator';
+import { EditorManualWizard } from './editor/EditorManualWizard';
 import { EditorMusicGenerator } from './editor/EditorMusicGenerator';
 import { EditorParamsDrawer } from './editor/EditorParamsDrawer';
 import { EditorVideoGenerator } from './editor/EditorVideoGenerator';
-import type { OpenWorldSandboxState, SandboxCustomAssetSlot } from '../engine/openWorldSandbox';
 
 class GeneratorErrorBoundary extends Component<{ children: ReactNode; tabName: string }, { hasError: boolean }> {
   constructor(props: { children: ReactNode; tabName: string }) {
@@ -89,9 +94,19 @@ interface StudioWorkspaceProps {
   aiMode: AiPlayMode;
   setAiMode: (m: AiPlayMode) => void;
   activeGdd?: GeneratedGddPlan | null;
+  activeGenreId: string;
+  onSelectGenre: (genre: GenreTemplate) => void;
+  speedMul: number;
+  setSpeedMul: (v: number) => void;
+  gravityMul: number;
+  setGravityMul: (v: number) => void;
+  onApplyPropMesh: (mesh: GeneratedMesh3DSpec | null) => void;
+  activeVfxShader: FantasyVfxShaderSpec;
+  onSelectVfxShader: (shader: FantasyVfxShaderSpec) => void;
+  dubbingEnabled: boolean;
+  setDubbingEnabled: (v: boolean) => void;
+  onApplyCustomModule: (mod: CustomFeatureModuleResult, rules: EventSheetRule[]) => void;
   onPublishToPublic?: () => void;
-  sandboxRef?: React.MutableRefObject<OpenWorldSandboxState>;
-  onBindSandboxAsset?: (slot: SandboxCustomAssetSlot) => void;
   onBackToLanding: () => void;
   onLaunchGame: (lvl?: 1 | 2 | 3) => void;
 }
@@ -101,6 +116,7 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
   const [mobileParamsOpen, setMobileParamsOpen] = useState(false);
 
   const generatorTabs: Array<{ id: EditorGeneratorTab; label: string; icon: typeof Image }> = [
+    { id: 'wizard', label: 'Wizard Manual', icon: Wand2 },
     { id: 'image', label: 'Generator Image', icon: Image },
     { id: 'music', label: 'Generator Music', icon: Music },
     { id: 'video', label: 'Generator Video', icon: Film },
@@ -137,7 +153,6 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
       onApplyBgmTrack={props.onApplyBgmTrack}
       activeGdd={props.activeGdd}
       onPublishToPublic={props.onPublishToPublic}
-      sandboxRef={props.sandboxRef}
     />
   );
 
@@ -191,8 +206,8 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
           </div>
         </div>
 
-        {/* Strict 3-Generator Tab Strip */}
-        <nav className="mx-auto mt-2.5 flex max-w-7xl gap-2 overflow-x-auto pb-0.5" aria-label="Editor Generators">
+        {/* Editor Generator & Wizard Tab Strip */}
+        <nav className="mx-auto mt-2.5 flex max-w-7xl flex-wrap gap-1.5 sm:gap-2" aria-label="Editor Generators">
           {generatorTabs.map((tab) => {
             const Icon = tab.icon;
             const active = props.activeGenTab === tab.id;
@@ -204,13 +219,13 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
                   soundEngine.playSfx('ui_tab');
                   props.setActiveGenTab(tab.id);
                 }}
-                className={`touch-btn inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 text-xs font-extrabold transition ${
+                className={`touch-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-[11px] font-extrabold transition sm:gap-2 sm:px-4 sm:text-xs ${
                   active
                     ? 'bg-(--accent) text-(--accent-ink)'
                     : 'border border-(--border) bg-(--surface-2) text-(--text) hover:border-(--accent)'
                 }`}
               >
-                <Icon className="h-4 w-4" />
+                <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 <span>{tab.label}</span>
               </button>
             );
@@ -222,6 +237,34 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
       <main className="mx-auto grid max-w-7xl gap-5 p-3 sm:p-5 lg:grid-cols-12">
         <div className="lg:col-span-8">
           <GeneratorErrorBoundary tabName={props.activeGenTab} key={props.activeGenTab}>
+            {props.activeGenTab === 'wizard' && (
+              <EditorManualWizard
+                gameName={props.gameName}
+                setGameName={props.setGameName}
+                promptText={props.promptText}
+                setPromptText={props.setPromptText}
+                activeGenreId={props.activeGenreId}
+                onSelectGenre={props.onSelectGenre}
+                traits={props.traits}
+                onUpdateTraits={props.setTraits}
+                renderMode={props.renderMode}
+                setRenderMode={props.setRenderMode}
+                physicsMode={props.physicsMode}
+                setPhysicsMode={props.setPhysicsMode}
+                speedMul={props.speedMul}
+                setSpeedMul={props.setSpeedMul}
+                gravityMul={props.gravityMul}
+                setGravityMul={props.setGravityMul}
+                activeVfxShader={props.activeVfxShader}
+                onSelectVfxShader={props.onSelectVfxShader}
+                dubbingEnabled={props.dubbingEnabled}
+                setDubbingEnabled={props.setDubbingEnabled}
+                onApplyCustomModule={props.onApplyCustomModule}
+                onSwitchTab={(tab) => props.setActiveGenTab(tab)}
+                onLaunchGame={() => props.onLaunchGame(props.activeLevel)}
+              />
+            )}
+
             {props.activeGenTab === 'image' && (
               <EditorImageGenerator
                 promptText={props.promptText}
@@ -232,9 +275,9 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
                 styleOverrides={props.styleOverrides}
                 customCharacter={props.customCharacter}
                 onApplyCharacter={props.setCustomCharacter}
+                onApplyPropMesh={props.onApplyPropMesh}
                 cameraPreset={props.cameraPreset}
                 onSaveAsset={props.onSaveLibraryAsset}
-                onBindSandboxAsset={props.onBindSandboxAsset}
               />
             )}
 
@@ -259,6 +302,8 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
                 customPalettes={props.customPalettes}
                 styleOverrides={props.styleOverrides}
                 customCharacter={props.customCharacter}
+                activeVfxShader={props.activeVfxShader}
+                onSelectVfxShader={props.onSelectVfxShader}
                 onSaveAsset={props.onSaveLibraryAsset}
               />
             )}

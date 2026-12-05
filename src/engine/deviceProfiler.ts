@@ -94,50 +94,59 @@ export function getHeapMb(): number {
   return 14.2;
 }
 
-export interface LocalAiModelBudget {
+export interface MemoryBudgetAllocation {
   tier: 'eco' | 'mid' | 'hd';
-  maxModelRamMb: number;
-  quantization: 'q4_k_m' | 'q5_k_m' | 'q8_0';
-  maxContextTokens: number;
-  maxConcurrentWorkers: number;
-  preferProceduralOffline: boolean;
-  reason: string;
+  totalBudgetMb: number;
+  texturesMb: number;
+  meshesMb: number;
+  audioMb: number;
+  worldChunksMb: number;
+  particlesMb: number;
+  reserveMb: number;
+  evictThresholdMb: number;
 }
 
-/**
- * Resolves safe Local AI / On-Device model budget based on DeviceProfile (e.g. Itel A70 2GB RAM).
- */
-export function resolveLocalAiModelBudget(profile: DeviceProfile): LocalAiModelBudget {
-  if (profile.activeTier === 'eco' || profile.deviceMemoryGb <= 2) {
+export function computeMemoryBudget(tier: 'eco' | 'mid' | 'hd'): MemoryBudgetAllocation {
+  if (tier === 'eco') {
+    // Low-entry mobile WebView safe cap (e.g. Itel A70 2 GB RAM)
     return {
-      tier: 'eco',
-      maxModelRamMb: 256,
-      quantization: 'q4_k_m',
-      maxContextTokens: 1024,
-      maxConcurrentWorkers: 1,
-      preferProceduralOffline: true,
-      reason: '<=2GB RAM Eco budget: cap AI model at 256 MB (q4_k_m, 1024 ctx) + zero-GC procedural planner.',
+      tier,
+      totalBudgetMb: 96,
+      texturesMb: 36,
+      meshesMb: 20,
+      audioMb: 12,
+      worldChunksMb: 14,
+      particlesMb: 4,
+      reserveMb: 10,
+      evictThresholdMb: 78,
     };
   }
-  if (profile.activeTier === 'mid' || profile.deviceMemoryGb < 6) {
+  if (tier === 'mid') {
     return {
-      tier: 'mid',
-      maxModelRamMb: 768,
-      quantization: 'q5_k_m',
-      maxContextTokens: 2048,
-      maxConcurrentWorkers: 2,
-      preferProceduralOffline: false,
-      reason: 'Mid tier: allow 768 MB q5_k_m quantization with 2048 token context.',
+      tier,
+      totalBudgetMb: 192,
+      texturesMb: 76,
+      meshesMb: 40,
+      audioMb: 24,
+      worldChunksMb: 28,
+      particlesMb: 8,
+      reserveMb: 16,
+      evictThresholdMb: 158,
     };
   }
   return {
-    tier: 'hd',
-    maxModelRamMb: 2048,
-    quantization: 'q8_0',
-    maxContextTokens: 4096,
-    maxConcurrentWorkers: Math.min(4, Math.max(2, Math.floor(profile.cpuCores / 2))),
-    preferProceduralOffline: false,
-    reason: 'HD tier (>=6GB RAM): up to 2048 MB q8_0 quantization and 4096 token context.',
+    tier,
+    totalBudgetMb: 384,
+    texturesMb: 160,
+    meshesMb: 84,
+    audioMb: 44,
+    worldChunksMb: 56,
+    particlesMb: 16,
+    reserveMb: 24,
+    evictThresholdMb: 320,
   };
 }
 
+export function shouldEvictCaches(currentHeapMb: number, budget: MemoryBudgetAllocation): boolean {
+  return Number.isFinite(currentHeapMb) && currentHeapMb >= budget.evictThresholdMb;
+}

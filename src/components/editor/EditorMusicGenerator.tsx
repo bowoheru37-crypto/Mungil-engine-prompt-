@@ -1,4 +1,4 @@
-import { Download, Mic, Music, Play, Sparkles, Square, Volume2, Waves } from 'lucide-react';
+import { Download, Mic, Music, Play, Sparkles, Square, Upload, Volume2, Waves } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { soundEngine } from '../../engine/audio';
@@ -8,9 +8,14 @@ import {
   generateSfxSpec,
 } from '../../engine/generators';
 import { LANGUAGE_NAMES } from '../../engine/i18n';
+import {
+  analyzeDecodedAudioPcm,
+  inspectAudioBinaryHeader,
+  synthesizeWavBytes,
+} from '../../engine/mediaProcessors';
 import { GENERATOR_MODEL_OPTIONS } from '../../engine/traitOptions';
-import { parseUniversalAssetBytes, type UniversalParsedAsset } from '../../engine/universalAssetImporter';
 import type {
+  AudioAssetAnalysis,
   AudiovisualAssetItem,
   GeneratedDubbingSpec,
   GeneratedSfxSpec,
@@ -33,6 +38,18 @@ interface EditorMusicGeneratorProps {
 
 function downloadText(name: string, text: string, mime = 'application/json') {
   const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 500);
+}
+
+function downloadBytes(name: string, bytes: Uint8Array, mime = 'audio/wav') {
+  const safeCopy = new Uint8Array(bytes.byteLength);
+  safeCopy.set(bytes);
+  const blob = new Blob([safeCopy], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -79,42 +96,19 @@ export function EditorMusicGenerator({
   const [dubSpec, setDubSpec] = useState<GeneratedDubbingSpec>(() =>
     generateDubbingSubtitleSpec(128, 'Guardian', dubLine, lang)
   );
-
-  const [importedAudio, setImportedAudio] = useState<{ meta: UniversalParsedAsset; url: string } | null>(null);
+  const [uploadedAudio, setUploadedAudio] = useState<{
+    analysis: AudioAssetAnalysis;
+    buffer: ArrayBuffer;
+    audioBuffer: AudioBuffer | null;
+  } | null>(null);
 
   useEffect(() => {
     return () => {
       if (playingBgm) {
         soundEngine.stopTracker();
       }
-      if (importedAudio?.url) {
-        URL.revokeObjectURL(importedAudio.url);
-      }
     };
-  }, [playingBgm, importedAudio]);
-
-  const handleImportAudioFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const parsed = parseUniversalAssetBytes(file.name, bytes);
-    if (importedAudio?.url) URL.revokeObjectURL(importedAudio.url);
-    const mime = parsed.mediaInfo?.mimeType || file.type || 'audio/ogg';
-    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-    setImportedAudio({ meta: parsed, url });
-    setStatusMsg(`Imported audio: ${parsed.summary}`);
-    onSaveAsset({
-      id: `aud_imp_${Date.now()}`,
-      mediaKind: 'music',
-      subKind: 'upload_audio',
-      title: parsed.fileName,
-      prompt: promptText,
-      seed,
-      createdAt: new Date().toISOString(),
-      traits,
-      payload: parsed,
-    });
-  };
+  }, [playingBgm]);
 
   // Render SFX sweep envelope
   useEffect(() => {
@@ -204,6 +198,37 @@ export function EditorMusicGenerator({
       volume: 0.14,
     });
     setStatusMsg('Played synth voice cadence fallback');
+  };
+
+  const handleAudioUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const role: AudioAssetAnalysis['role'] = subMode === 'sfx' ? 'sfx' : subMode === 'dubbing' ? 'dubbing' : 'bgm';
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const buf = reader.result as ArrayBuffer;
+      const bytes = new Uint8Array(buf);
+      let analysis = inspectAudioBinaryHeader(bytes, file.name, role);
+      const decoded = await soundEngine.decodeAudioArrayBuffer(buf.slice(0));
+      if (decoded) {
+        analysis = analyzeDecodedAudioPcm(
+          decoded.getChannelData(0),
+          decoded.sampleRate,
+          file.name,
+          analysis.format,
+          bytes.byteLength,
+          decoded.numberOfChannels,
+          role
+        );
+      }
+      setUploadedAudio({ analysis, buffer: buf, audioBuffer: decoded });
+      if (role === 'bgm' && analysis.estimatedBpm > 0) {
+        setBpm(Math.max(84, Math.min(176, analysis.estimatedBpm)));
+      }
+      soundEngine.playSfx('settings_save');
+      setStatusMsg(analysis.note);
+    };
+    reader.readAsArrayBuffer(file);
   };
 
   const handleSaveToLibrary = () => {
@@ -342,26 +367,6 @@ export function EditorMusicGenerator({
                   );
                 })}
               </div>
-
-              {/* Upload Real OGG / MP3 / WEBM Audio */}
-              <div className="rounded-xl border border-(--border) bg-(--surface-2) p-3 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-(--text)">Upload Audio Track (OGG / MP3 / WEBM)</span>
-                  {importedAudio && (
-                    <span className="font-mono-num text-[10px] text-cyan-300">{importedAudio.meta.summary}</span>
-                  )}
-                </div>
-                <input
-                  type="file"
-                  aria-label="Import Audio File"
-                  accept=".ogg,.mp3,.webm,.weba,audio/*"
-                  onChange={handleImportAudioFile}
-                  className="block w-full text-xs text-(--muted) file:mr-3 file:rounded-lg file:border-0 file:bg-(--surface) file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-(--text)"
-                />
-                {importedAudio && (
-                  <audio controls src={importedAudio.url} className="h-9 w-full" />
-                )}
-              </div>
             </div>
           )}
 
@@ -417,6 +422,92 @@ export function EditorMusicGenerator({
             </div>
           )}
 
+          {/* Custom OGG / MP3 / WAV / FLAC / M4A Importer & Gameplay Binder */}
+          <div className="mt-4 space-y-2.5 rounded-xl border border-(--border) bg-(--surface-2) p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-extrabold text-(--text)">Import Audio (.ogg, .mp3, .wav, .flac, .m4a)</div>
+              <label className="touch-btn inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-(--border) bg-(--surface) px-3 text-[11px] font-bold text-(--accent) hover:border-(--accent)">
+                <Upload className="h-3.5 w-3.5" />
+                <span>Upload Audio</span>
+                <input
+                  type="file"
+                  accept="audio/*,.ogg,.mp3,.wav,.flac,.m4a"
+                  onChange={handleAudioUpload}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {uploadedAudio && (
+              <div className="space-y-2">
+                <div className="font-mono-num text-[11px] text-(--muted)">{uploadedAudio.analysis.note}</div>
+                <div className="grid h-14 grid-cols-32 items-end gap-0.5 rounded-lg bg-slate-950 p-2">
+                  {uploadedAudio.analysis.waveformBars.map((bar, idx) => (
+                    <div
+                      key={`${idx}-${bar}`}
+                      className="w-full rounded-t bg-sky-400"
+                      style={{ height: `${Math.max(8, bar)}%`, opacity: 0.88 }}
+                    />
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const audioBuf =
+                        uploadedAudio.audioBuffer ??
+                        (await soundEngine.decodeAudioArrayBuffer(uploadedAudio.buffer.slice(0)));
+                      if (!audioBuf) {
+                        setStatusMsg('Browser could not decode uploaded audio for BGM');
+                        return;
+                      }
+                      soundEngine.setUploadedBgmBuffer(audioBuf, uploadedAudio.analysis.filename);
+                      setStatusMsg(`Bound "${uploadedAudio.analysis.filename}" as live Gameplay BGM`);
+                    }}
+                    className="touch-btn rounded-lg bg-emerald-500 px-3 text-[11px] font-extrabold text-slate-950"
+                  >
+                    Bind as Gameplay BGM
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const audioBuf =
+                        uploadedAudio.audioBuffer ??
+                        (await soundEngine.decodeAudioArrayBuffer(uploadedAudio.buffer.slice(0)));
+                      if (!audioBuf) {
+                        setStatusMsg('SFX decode failed');
+                        return;
+                      }
+                      soundEngine.setUploadedSfxBuffer('attack', audioBuf);
+                      setStatusMsg(`Bound "${uploadedAudio.analysis.filename}" as Attack SFX`);
+                    }}
+                    className="touch-btn rounded-lg border border-(--border) bg-(--surface) px-3 text-[11px] font-bold text-(--text)"
+                  >
+                    Bind as Attack SFX
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const audioBuf =
+                        uploadedAudio.audioBuffer ??
+                        (await soundEngine.decodeAudioArrayBuffer(uploadedAudio.buffer.slice(0)));
+                      if (!audioBuf) {
+                        setStatusMsg('Dub decode failed');
+                        return;
+                      }
+                      soundEngine.setUploadedDubBuffer(audioBuf);
+                      soundEngine.playUploadedDubbing();
+                      setStatusMsg(`Bound & played "${uploadedAudio.analysis.filename}" as Dubbing`);
+                    }}
+                    className="touch-btn rounded-lg border border-(--border) bg-(--surface) px-3 text-[11px] font-bold text-(--text)"
+                  >
+                    Bind as Dubbing
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Action Toolbar */}
           <div className="mt-3 flex flex-wrap items-center gap-2">
             {subMode === 'bgm' && (
@@ -439,6 +530,20 @@ export function EditorMusicGenerator({
             >
               Save to Library
             </button>
+            {subMode !== 'dubbing' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const wav = synthesizeWavBytes(subMode === 'bgm' ? trackSpec : sfxSpec);
+                  downloadBytes(`mungil_${subMode}_${seed}.wav`, wav, 'audio/wav');
+                  setStatusMsg(`Exported PCM RIFF WAV (${(wav.length / 1024).toFixed(1)} KB)`);
+                }}
+                className="touch-btn inline-flex items-center gap-1.5 rounded-xl border border-(--border) bg-(--surface-2) px-3 text-xs font-bold text-(--accent)"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>WAV</span>
+              </button>
+            )}
             {subMode === 'dubbing' ? (
               <>
                 <button

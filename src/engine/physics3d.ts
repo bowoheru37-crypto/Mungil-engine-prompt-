@@ -1,143 +1,47 @@
-/**
- * Pure 3D Physics & Spatial Query Runtime (Zero-DOM, NaN/Infinity Safe).
- * - Broadphase: SpatialHashGrid (O(1) cell lookup for fast mobile queries)
- * - Narrowphase: AABB vs AABB, Sphere vs Sphere, Capsule vs AABB
- * - Swept Continuous Collision Detection (CCD segment vs AABB) for projectiles & fast dashes
- * - 3D Raycast & Character step-up / slope resolution
- */
-
 export interface Vec3 {
   x: number;
   y: number;
   z: number;
 }
 
-export interface AabbCollider3D {
-  id: number | string;
+export interface Aabb3D {
   minX: number;
   minY: number;
   minZ: number;
   maxX: number;
   maxY: number;
   maxZ: number;
-  walkable?: boolean;
-  trigger?: boolean;
-  label?: string;
 }
 
-export interface SphereBody3D {
+export interface Sphere3D {
   x: number;
   y: number;
   z: number;
-  radius: number;
+  r: number;
 }
 
-export interface CapsuleBody3D {
-  x: number;
-  y: number; // Bottom foot position
-  z: number;
-  radius: number;
-  height: number;
+export interface Capsule3D {
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  r: number;
 }
 
 export interface RaycastHit3D {
   hit: boolean;
-  id?: number | string;
   distance: number;
-  point: Vec3;
-  normal: Vec3;
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
 }
 
-function finiteOr(v: number, fallback = 0): number {
-  return Number.isFinite(v) ? v : fallback;
-}
-
-export function isValidVec3(v: Vec3): boolean {
-  return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
-}
-
-/**
- * Spatial Hash Grid for O(1) broadphase spatial queries across 3D props & triggers.
- */
-export class SpatialHashGrid3D {
-  private readonly cellSize: number;
-  private buckets = new Map<string, AabbCollider3D[]>();
-
-  constructor(cellSize = 6) {
-    this.cellSize = Math.max(1, finiteOr(cellSize, 6));
-  }
-
-  clear(): void {
-    this.buckets.clear();
-  }
-
-  private cellCoord(v: number): number {
-    return Math.floor(v / this.cellSize);
-  }
-
-  private key(cx: number, cz: number): string {
-    return `${cx}:${cz}`;
-  }
-
-  insert(box: AabbCollider3D): void {
-    if (
-      !Number.isFinite(box.minX) ||
-      !Number.isFinite(box.maxX) ||
-      !Number.isFinite(box.minZ) ||
-      !Number.isFinite(box.maxZ)
-    ) {
-      return;
-    }
-    const minCx = this.cellCoord(box.minX);
-    const maxCx = this.cellCoord(box.maxX);
-    const minCz = this.cellCoord(box.minZ);
-    const maxCz = this.cellCoord(box.maxZ);
-
-    for (let cx = minCx; cx <= maxCx; cx++) {
-      for (let cz = minCz; cz <= maxCz; cz++) {
-        const k = this.key(cx, cz);
-        let arr = this.buckets.get(k);
-        if (!arr) {
-          arr = [];
-          this.buckets.set(k, arr);
-        }
-        arr.push(box);
-      }
-    }
-  }
-
-  queryBox(minX: number, minZ: number, maxX: number, maxZ: number): AabbCollider3D[] {
-    if (!Number.isFinite(minX) || !Number.isFinite(minZ) || !Number.isFinite(maxX) || !Number.isFinite(maxZ)) {
-      return [];
-    }
-    const minCx = this.cellCoord(Math.min(minX, maxX));
-    const maxCx = this.cellCoord(Math.max(minX, maxX));
-    const minCz = this.cellCoord(Math.min(minZ, maxZ));
-    const maxCz = this.cellCoord(Math.max(minZ, maxZ));
-
-    const seen = new Set<number | string>();
-    const results: AabbCollider3D[] = [];
-    for (let cx = minCx; cx <= maxCx; cx++) {
-      for (let cz = minCz; cz <= maxCz; cz++) {
-        const bucket = this.buckets.get(this.key(cx, cz));
-        if (!bucket) continue;
-        for (const item of bucket) {
-          if (!seen.has(item.id)) {
-            seen.add(item.id);
-            results.push(item);
-          }
-        }
-      }
-    }
-    return results;
-  }
-
-  get bucketCount(): number {
-    return this.buckets.size;
-  }
-}
-
-export function testAabbOverlap(a: AabbCollider3D, b: AabbCollider3D): boolean {
+export function aabbIntersectsAabb3D(a: Aabb3D, b: Aabb3D): boolean {
   return (
     a.minX <= b.maxX &&
     a.maxX >= b.minX &&
@@ -148,265 +52,255 @@ export function testAabbOverlap(a: AabbCollider3D, b: AabbCollider3D): boolean {
   );
 }
 
-export function testSphereOverlap(a: SphereBody3D, b: SphereBody3D): { overlap: boolean; depth: number; normal: Vec3 } {
-  const dx = a.x - b.x;
-  const dy = a.y - b.y;
-  const dz = a.z - b.z;
-  const dist = Math.hypot(dx, dy, dz);
-  const sumR = Math.max(0, a.radius) + Math.max(0, b.radius);
-  if (!Number.isFinite(dist) || dist >= sumR) {
-    return { overlap: false, depth: 0, normal: { x: 0, y: 1, z: 0 } };
-  }
-  const safeDist = Math.max(1e-5, dist);
+export function sphereIntersectsAabb3D(s: Sphere3D, box: Aabb3D): boolean {
+  const cx = Math.max(box.minX, Math.min(s.x, box.maxX));
+  const cy = Math.max(box.minY, Math.min(s.y, box.maxY));
+  const cz = Math.max(box.minZ, Math.min(s.z, box.maxZ));
+  const dx = s.x - cx;
+  const dy = s.y - cy;
+  const dz = s.z - cz;
+  return dx * dx + dy * dy + dz * dz <= s.r * s.r;
+}
+
+function closestPointOnSegmentSq(
+  px: number,
+  py: number,
+  pz: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number
+): { x: number; y: number; z: number } {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const abz = bz - az;
+  const lenSq = abx * abx + aby * aby + abz * abz;
+  if (lenSq <= 1e-8) return { x: ax, y: ay, z: az };
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / lenSq));
   return {
-    overlap: true,
-    depth: sumR - dist,
-    normal: { x: dx / safeDist, y: dy / safeDist, z: dz / safeDist },
+    x: ax + abx * t,
+    y: ay + aby * t,
+    z: az + abz * t,
   };
 }
 
-/**
- * Narrowphase vertical Capsule vs AABB overlap & minimal horizontal push-out vector.
- */
-export function resolveCapsuleVsAabb(
-  cap: CapsuleBody3D,
-  box: AabbCollider3D
-): { collided: boolean; pushX: number; pushY: number; pushZ: number; landedOnTop: boolean } {
-  if (box.trigger) return { collided: false, pushX: 0, pushY: 0, pushZ: 0, landedOnTop: false };
-  const footY = cap.y;
-  const headY = cap.y + cap.height;
-  if (headY < box.minY || footY > box.maxY) {
-    return { collided: false, pushX: 0, pushY: 0, pushZ: 0, landedOnTop: false };
-  }
-
-  const closestX = Math.max(box.minX, Math.min(cap.x, box.maxX));
-  const closestZ = Math.max(box.minZ, Math.min(cap.z, box.maxZ));
-  const dx = cap.x - closestX;
-  const dz = cap.z - closestZ;
-  const distSq = dx * dx + dz * dz;
-  const r = Math.max(0.05, cap.radius);
-
-  if (distSq >= r * r) {
-    return { collided: false, pushX: 0, pushY: 0, pushZ: 0, landedOnTop: false };
-  }
-
-  // Step-up check if capsule foot is near top deck of walkable platform/step
-  const stepAllowance = 0.65;
-  if (box.walkable && box.maxY - footY <= stepAllowance && box.maxY - footY >= -0.05) {
-    return {
-      collided: true,
-      pushX: 0,
-      pushY: box.maxY - footY,
-      pushZ: 0,
-      landedOnTop: true,
-    };
-  }
-
-  if (distSq > 1e-6) {
-    const dist = Math.sqrt(distSq);
-    const pen = r - dist;
-    return {
-      collided: true,
-      pushX: (dx / dist) * pen,
-      pushY: 0,
-      pushZ: (dz / dist) * pen,
-      landedOnTop: false,
-    };
-  }
-
-  // Center inside AABB XZ footprint: push out along nearest horizontal face
-  const toLeft = Math.abs(cap.x - box.minX) + r;
-  const toRight = Math.abs(box.maxX - cap.x) + r;
-  const toFront = Math.abs(cap.z - box.minZ) + r;
-  const toBack = Math.abs(box.maxZ - cap.z) + r;
-  const minPen = Math.min(toLeft, toRight, toFront, toBack);
-  if (minPen === toLeft) return { collided: true, pushX: -toLeft, pushY: 0, pushZ: 0, landedOnTop: false };
-  if (minPen === toRight) return { collided: true, pushX: toRight, pushY: 0, pushZ: 0, landedOnTop: false };
-  if (minPen === toFront) return { collided: true, pushX: 0, pushY: 0, pushZ: -toFront, landedOnTop: false };
-  return { collided: true, pushX: 0, pushY: 0, pushZ: toBack, landedOnTop: false };
+export function capsuleIntersectsSphere3D(cap: Capsule3D, s: Sphere3D): boolean {
+  const closest = closestPointOnSegmentSq(s.x, s.y, s.z, cap.ax, cap.ay, cap.az, cap.bx, cap.by, cap.bz);
+  const dx = s.x - closest.x;
+  const dy = s.y - closest.y;
+  const dz = s.z - closest.z;
+  const sumR = cap.r + s.r;
+  return dx * dx + dy * dy + dz * dz <= sumR * sumR;
 }
 
-/**
- * Ray-vs-AABB slab intersection (Kay-Kajiya), with optional inflation radius for Swept CCD tests.
- */
-export function intersectRayAabb(
-  origin: Vec3,
-  dir: Vec3,
-  maxDist: number,
-  box: AabbCollider3D,
-  inflate = 0
-): { hit: boolean; t: number; normal: Vec3 } {
-  if (!isValidVec3(origin) || !isValidVec3(dir) || !Number.isFinite(maxDist) || maxDist <= 0) {
-    return { hit: false, t: maxDist, normal: { x: 0, y: 1, z: 0 } };
-  }
+export function raycastSphere3D(origin: Vec3, dir: Vec3, sphere: Sphere3D, maxDist = 200): RaycastHit3D {
+  const dLen = Math.hypot(dir.x, dir.y, dir.z);
+  if (dLen <= 1e-8) return { hit: false, distance: maxDist, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
+  const dx = dir.x / dLen;
+  const dy = dir.y / dLen;
+  const dz = dir.z / dLen;
 
-  const min = [box.minX - inflate, box.minY - inflate, box.minZ - inflate];
-  const max = [box.maxX + inflate, box.maxY + inflate, box.maxZ + inflate];
-  const orig = [origin.x, origin.y, origin.z];
-  const d = [dir.x, dir.y, dir.z];
+  const ocx = origin.x - sphere.x;
+  const ocy = origin.y - sphere.y;
+  const ocz = origin.z - sphere.z;
+  const b = ocx * dx + ocy * dy + ocz * dz;
+  const c = ocx * ocx + ocy * ocy + ocz * ocz - sphere.r * sphere.r;
+  const disc = b * b - c;
+  if (disc < 0) return { hit: false, distance: maxDist, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
+
+  const sqrtDisc = Math.sqrt(disc);
+  let t = -b - sqrtDisc;
+  if (t < 0) t = -b + sqrtDisc;
+  if (t < 0 || t > maxDist) return { hit: false, distance: maxDist, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
+
+  const hx = origin.x + dx * t;
+  const hy = origin.y + dy * t;
+  const hz = origin.z + dz * t;
+  const nLen = Math.hypot(hx - sphere.x, hy - sphere.y, hz - sphere.z) || 1;
+  return {
+    hit: true,
+    distance: t,
+    x: hx,
+    y: hy,
+    z: hz,
+    nx: (hx - sphere.x) / nLen,
+    ny: (hy - sphere.y) / nLen,
+    nz: (hz - sphere.z) / nLen,
+  };
+}
+
+export function raycastAabb3D(origin: Vec3, dir: Vec3, box: Aabb3D, maxDist = 200): RaycastHit3D {
+  const dLen = Math.hypot(dir.x, dir.y, dir.z);
+  if (dLen <= 1e-8) return { hit: false, distance: maxDist, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
+  const dx = dir.x / dLen;
+  const dy = dir.y / dLen;
+  const dz = dir.z / dLen;
 
   let tMin = 0;
   let tMax = maxDist;
-  const hitNormal = [0, 0, 0];
+  let nx = 0;
+  let ny = 0;
+  let nz = 0;
 
-  for (let axis = 0; axis < 3; axis++) {
-    if (Math.abs(d[axis]) < 1e-8) {
-      if (orig[axis] < min[axis] || orig[axis] > max[axis]) {
-        return { hit: false, t: maxDist, normal: { x: 0, y: 1, z: 0 } };
+  const axes: Array<[number, number, number, number, number, number, number]> = [
+    [origin.x, dx, box.minX, box.maxX, 1, 0, 0],
+    [origin.y, dy, box.minY, box.maxY, 0, 1, 0],
+    [origin.z, dz, box.minZ, box.maxZ, 0, 0, 1],
+  ];
+
+  for (const [o, d, minB, maxB, ax, ay, az] of axes) {
+    if (Math.abs(d) < 1e-8) {
+      if (o < minB || o > maxB) {
+        return { hit: false, distance: maxDist, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
       }
-    } else {
-      const invD = 1 / d[axis];
-      let t1 = (min[axis] - orig[axis]) * invD;
-      let t2 = (max[axis] - orig[axis]) * invD;
-      let sign = -1;
-      if (t1 > t2) {
-        const tmp = t1;
-        t1 = t2;
-        t2 = tmp;
-        sign = 1;
-      }
-      if (t1 > tMin) {
-        tMin = t1;
-        hitNormal[0] = axis === 0 ? sign : 0;
-        hitNormal[1] = axis === 1 ? sign : 0;
-        hitNormal[2] = axis === 2 ? sign : 0;
-      }
-      if (t2 < tMax) tMax = t2;
-      if (tMin > tMax) {
-        return { hit: false, t: maxDist, normal: { x: 0, y: 1, z: 0 } };
-      }
+      continue;
+    }
+    const invD = 1 / d;
+    let t1 = (minB - o) * invD;
+    let t2 = (maxB - o) * invD;
+    let sign = -1;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+      sign = 1;
+    }
+    if (t1 > tMin) {
+      tMin = t1;
+      nx = ax * sign;
+      ny = ay * sign;
+      nz = az * sign;
+    }
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) {
+      return { hit: false, distance: maxDist, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
     }
   }
 
   return {
-    hit: tMin >= 0 && tMin <= maxDist,
-    t: tMin,
-    normal: { x: hitNormal[0], y: hitNormal[1], z: hitNormal[2] },
+    hit: true,
+    distance: tMin,
+    x: origin.x + dx * tMin,
+    y: origin.y + dy * tMin,
+    z: origin.z + dz * tMin,
+    nx,
+    ny,
+    nz,
   };
 }
 
 /**
- * Continuous Collision Detection (CCD) swept sphere segment vs obstacle colliders.
- * Prevents fast projectiles or high-speed dashes from tunneling through thin walls.
+ * Continuous Swept Sphere vs AABB (prevents fast bullets/dashes tunneling through thin walls).
  */
-export function sweptSphereCcd(
-  start: Vec3,
-  end: Vec3,
-  radius: number,
-  colliders: AabbCollider3D[]
-): RaycastHit3D {
-  if (!isValidVec3(start) || !isValidVec3(end)) {
-    return { hit: false, distance: 0, point: { ...start }, normal: { x: 0, y: 1, z: 0 } };
-  }
-  const dx = end.x - start.x;
-  const dy = end.y - start.y;
-  const dz = end.z - start.z;
-  const len = Math.hypot(dx, dy, dz);
-  if (len < 1e-6) {
-    return { hit: false, distance: 0, point: { ...end }, normal: { x: 0, y: 1, z: 0 } };
-  }
-  const dir = { x: dx / len, y: dy / len, z: dz / len };
-  let bestT = len;
-  let bestHit: RaycastHit3D = { hit: false, distance: len, point: { ...end }, normal: { x: 0, y: 1, z: 0 } };
-
-  for (const col of colliders) {
-    if (col.trigger) continue;
-    const res = intersectRayAabb(start, dir, bestT, col, Math.max(0, radius));
-    if (res.hit && res.t < bestT) {
-      bestT = res.t;
-      bestHit = {
-        hit: true,
-        id: col.id,
-        distance: res.t,
-        point: {
-          x: start.x + dir.x * res.t,
-          y: start.y + dir.y * res.t,
-          z: start.z + dir.z * res.t,
-        },
-        normal: res.normal,
-      };
-    }
-  }
-  return bestHit;
-}
-
-/**
- * Spatial-grid accelerated 3D raycast across scene colliders.
- */
-export function raycastWorld3D(
-  origin: Vec3,
-  direction: Vec3,
-  maxDist: number,
-  grid: SpatialHashGrid3D
-): RaycastHit3D {
-  if (!isValidVec3(origin) || !isValidVec3(direction) || !Number.isFinite(maxDist) || maxDist <= 0) {
-    return { hit: false, distance: 0, point: { x: 0, y: 0, z: 0 }, normal: { x: 0, y: 1, z: 0 } };
-  }
-  const mag = Math.hypot(direction.x, direction.y, direction.z);
-  if (mag < 1e-6) {
-    return { hit: false, distance: 0, point: { ...origin }, normal: { x: 0, y: 1, z: 0 } };
-  }
-  const dir = { x: direction.x / mag, y: direction.y / mag, z: direction.z / mag };
-  const endX = origin.x + dir.x * maxDist;
-  const endZ = origin.z + dir.z * maxDist;
-  const candidates = grid.queryBox(origin.x, origin.z, endX, endZ);
-
-  let bestT = maxDist;
-  let bestHit: RaycastHit3D = {
-    hit: false,
-    distance: maxDist,
-    point: { x: origin.x + dir.x * maxDist, y: origin.y + dir.y * maxDist, z: origin.z + dir.z * maxDist },
-    normal: { x: 0, y: 1, z: 0 },
+export function sweepSphereVsAabb3D(
+  sphere: Sphere3D,
+  velocity: Vec3,
+  dt: number,
+  box: Aabb3D
+): { toi: number; hit: boolean; nx: number; ny: number; nz: number } {
+  const expanded: Aabb3D = {
+    minX: box.minX - sphere.r,
+    minY: box.minY - sphere.r,
+    minZ: box.minZ - sphere.r,
+    maxX: box.maxX + sphere.r,
+    maxY: box.maxY + sphere.r,
+    maxZ: box.maxZ + sphere.r,
   };
-
-  for (const box of candidates) {
-    const res = intersectRayAabb(origin, dir, bestT, box, 0);
-    if (res.hit && res.t < bestT) {
-      bestT = res.t;
-      bestHit = {
-        hit: true,
-        id: box.id,
-        distance: res.t,
-        point: {
-          x: origin.x + dir.x * res.t,
-          y: origin.y + dir.y * res.t,
-          z: origin.z + dir.z * res.t,
-        },
-        normal: res.normal,
-      };
-    }
+  const dispX = velocity.x * dt;
+  const dispY = velocity.y * dt;
+  const dispZ = velocity.z * dt;
+  const dist = Math.hypot(dispX, dispY, dispZ);
+  if (dist <= 1e-6) {
+    return { toi: 1, hit: false, nx: 0, ny: 1, nz: 0 };
   }
-
-  return bestHit;
+  const hit = raycastAabb3D(
+    { x: sphere.x, y: sphere.y, z: sphere.z },
+    { x: dispX, y: dispY, z: dispZ },
+    expanded,
+    dist
+  );
+  if (!hit.hit) return { toi: 1, hit: false, nx: 0, ny: 1, nz: 0 };
+  return {
+    toi: Math.max(0, Math.min(1, hit.distance / dist)),
+    hit: true,
+    nx: hit.nx,
+    ny: hit.ny,
+    nz: hit.nz,
+  };
 }
 
 /**
- * Utility that resolves character capsule position against spatial grid + slope limit,
- * returning clamped movement and whether the character stepped onto a walkable deck.
+ * Low-GC 3D Spatial Hash Grid for O(1) average broadphase neighbor queries on mobile CPUs.
  */
-export function resolveCharacterCapsuleMotion(
-  pos: Vec3,
-  radius: number,
-  height: number,
-  grid: SpatialHashGrid3D
-): { x: number; y: number; z: number; steppedUp: boolean; hitCount: number } {
-  if (!isValidVec3(pos)) return { x: 0, y: 0, z: 0, steppedUp: false, hitCount: 0 };
-  let x = pos.x;
-  let y = pos.y;
-  let z = pos.z;
-  let steppedUp = false;
-  let hitCount = 0;
+export class SpatialHashGrid3D<T extends { id: number; x: number; y: number; z: number; r: number }> {
+  readonly cellSize: number;
+  private readonly cells = new Map<string, T[]>();
 
-  const candidates = grid.queryBox(x - radius - 0.5, z - radius - 0.5, x + radius + 0.5, z + radius + 0.5);
-  for (const col of candidates) {
-    const res = resolveCapsuleVsAabb({ x, y, z, radius, height }, col);
-    if (res.collided) {
-      hitCount += 1;
-      x += res.pushX;
-      y += res.pushY;
-      z += res.pushZ;
-      if (res.landedOnTop) steppedUp = true;
+  constructor(cellSize = 8) {
+    this.cellSize = Math.max(1, cellSize);
+  }
+
+  private key(cx: number, cy: number, cz: number): string {
+    return `${cx},${cy},${cz}`;
+  }
+
+  clear(): void {
+    this.cells.clear();
+  }
+
+  insert(item: T): void {
+    const inv = 1 / this.cellSize;
+    const minCx = Math.floor((item.x - item.r) * inv);
+    const maxCx = Math.floor((item.x + item.r) * inv);
+    const minCy = Math.floor((item.y - item.r) * inv);
+    const maxCy = Math.floor((item.y + item.r) * inv);
+    const minCz = Math.floor((item.z - item.r) * inv);
+    const maxCz = Math.floor((item.z + item.r) * inv);
+
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        for (let cz = minCz; cz <= maxCz; cz++) {
+          const k = this.key(cx, cy, cz);
+          const bucket = this.cells.get(k);
+          if (bucket) bucket.push(item);
+          else this.cells.set(k, [item]);
+        }
+      }
     }
   }
-  return { x, y, z, steppedUp, hitCount };
+
+  queryRadius(x: number, y: number, z: number, radius: number): T[] {
+    const inv = 1 / this.cellSize;
+    const minCx = Math.floor((x - radius) * inv);
+    const maxCx = Math.floor((x + radius) * inv);
+    const minCy = Math.floor((y - radius) * inv);
+    const maxCy = Math.floor((y + radius) * inv);
+    const minCz = Math.floor((z - radius) * inv);
+    const maxCz = Math.floor((z + radius) * inv);
+
+    const seen = new Set<number>();
+    const out: T[] = [];
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        for (let cz = minCz; cz <= maxCz; cz++) {
+          const bucket = this.cells.get(this.key(cx, cy, cz));
+          if (!bucket) continue;
+          for (const item of bucket) {
+            if (seen.has(item.id)) continue;
+            seen.add(item.id);
+            const dx = item.x - x;
+            const dy = item.y - y;
+            const dz = item.z - z;
+            const sumR = item.r + radius;
+            if (dx * dx + dy * dy + dz * dz <= sumR * sumR) {
+              out.push(item);
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }
 }

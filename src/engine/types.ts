@@ -13,7 +13,7 @@ export type StudioTab =
   | 'services'
   | 'export';
 
-export type EditorGeneratorTab = 'image' | 'music' | 'video';
+export type EditorGeneratorTab = 'wizard' | 'image' | 'music' | 'video';
 
 export type GeneratorModelId =
   | 'mungil-zero-gc'
@@ -278,8 +278,7 @@ export type GenreSimulationKind =
   | 'brawler'
   | 'defense'
   | 'collector'
-  | 'visual_novel'
-  | 'sandbox';
+  | 'visual_novel';
 
 export interface GenreTemplate {
   id: string;
@@ -448,6 +447,10 @@ export interface GeneratedCharacterSpec {
   harmonyScheme?: CharacterHarmonyScheme;
   silhouetteTag?: string;
   customUploadAvatar?: boolean;
+  originalImageDataUrl?: string;
+  originalWidth?: number;
+  originalHeight?: number;
+  preserveOriginalGraphics?: boolean;
 }
 
 export interface GeneratedTrackSpec {
@@ -898,6 +901,9 @@ export interface ImageUploadAnalysisSpec {
   autoRemovedBg: boolean;
   dithered: boolean;
   memoryBytes: number;
+  originalImageDataUrl?: string;
+  originalWidth?: number;
+  originalHeight?: number;
 }
 
 export interface Mesh3DRuntimeConversion {
@@ -1154,20 +1160,7 @@ export interface GeneratedUiScreenAssetSpec {
 export interface AudiovisualAssetItem {
   id: string;
   mediaKind: 'image' | 'music' | 'video';
-  subKind:
-    | 'character'
-    | 'scene'
-    | 'ui'
-    | 'mesh3d'
-    | 'upload2d'
-    | 'upload_glb'
-    | 'upload_audio'
-    | 'upload_video'
-    | 'upload_container'
-    | 'bgm'
-    | 'sfx'
-    | 'dubbing'
-    | 'cutscene';
+  subKind: 'character' | 'scene' | 'ui' | 'mesh3d' | 'upload2d' | 'bgm' | 'sfx' | 'dubbing' | 'cutscene';
   title: string;
   prompt: string;
   seed: number;
@@ -1182,8 +1175,6 @@ export interface GameSpecV2 {
   title: string;
   heroName: string;
   genreId: string;
-  genreResolution?: 'explicit' | 'inferred' | 'fallback';
-  warnings?: string[];
   mood: 'heroic' | 'tense' | 'mystic' | 'kinetic' | 'tranquil';
   bpm: number;
   weather: WeatherKind;
@@ -1297,15 +1288,10 @@ export interface AutoOptimizationReport {
   withinItelA70Budget: boolean;
   optimizationScore: number;
   passesApplied: string[];
-  measurementStatus?: 'not_measured' | 'estimated' | 'measured';
-  metricsAreEstimates?: boolean;
-  staticHotPathAudit?: boolean;
-  notes?: string[];
 }
 
 export interface GeneratedGddPlan {
   seed: number;
-  warnings?: string[];
   title: string;
   synopsis: string;
   coreLoop: string;
@@ -1358,5 +1344,165 @@ export interface PublishedGameEntry {
   traits: PromptGenerationTraits;
   blueprint: GeneratedGameBlueprintSpec;
   gdd: GeneratedGddPlan;
+  directorPlan?: DirectorCreativePlan;
 }
+
+export type Top50EngineCategory = '3D AAA/Indie' | '2D/2.5D Mobile' | 'WebGL/HTML5' | 'RPG/VN/Retro' | 'Fighter/Voxel';
+
+export interface Top50EngineSpec {
+  rank: number;
+  id: string;
+  name: string;
+  category: Top50EngineCategory;
+  dimensions: Array<'2D' | '2.5D' | '3D'>;
+  projectExtensions: string[];
+  assetFormats: string[];
+  runtimeFootprint: 'Ultra-Light' | 'Mobile' | 'Heavy-Adapted';
+  architectureNote: string;
+  genres: string[];
+}
+
+export interface ImportedTop50Project {
+  ok: boolean;
+  engineId: string;
+  engineName: string;
+  detectedExtension: string;
+  projectTitle: string;
+  genreId: string;
+  dimension: '2D' | '2.5D' | '3D';
+  styleId: ArtStyleId;
+  entitiesCount: number;
+  scenesCount: number;
+  assetsDetected: string[];
+  recommendedSpeedMul: number;
+  recommendedGravityMul: number;
+  notes: string[];
+  errors: string[];
+}
+
+export interface ImageBinaryHeaderInfo {
+  ok: boolean;
+  format: 'png' | 'webp' | 'svg' | 'jpg' | 'bmp' | 'avif' | 'unknown';
+  width: number;
+  height: number;
+  byteLength: number;
+  hasAlpha: boolean;
+  svgColors?: string[];
+  svgShapeCount?: number;
+  note: string;
+}
+
+export interface SpriteSheetSliceResult {
+  cols: number;
+  rows: number;
+  frameWidth: number;
+  frameHeight: number;
+  frameCount: number;
+  frames: ImageUploadAnalysisSpec[];
+}
+
+export interface AudioAssetAnalysis {
+  ok: boolean;
+  filename: string;
+  format: 'ogg' | 'mp3' | 'wav' | 'flac' | 'm4a' | 'unknown';
+  byteLength: number;
+  sampleRate: number;
+  channels: number;
+  durationSec: number;
+  estimatedBpm: number;
+  rmsLevel: number;
+  peakLevel: number;
+  waveformBars: number[];
+  role: 'bgm' | 'sfx' | 'dubbing';
+  note: string;
+}
+
+export interface VideoBinaryHeaderInfo {
+  ok: boolean;
+  filename: string;
+  format: 'mp4' | 'avi' | 'webm' | 'mov' | 'mkv' | 'unknown';
+  byteLength: number;
+  width: number;
+  height: number;
+  fpsEst: number;
+  codecTag: string;
+  note: string;
+}
+
+export interface VideoMotionAnalysis {
+  filename: string;
+  format: string;
+  durationSec: number;
+  width: number;
+  height: number;
+  frameEnergies: number[];
+  dominantColors: string[];
+  generatedStates: CharacterAnimState[];
+  cutscene: GeneratedCutsceneSpec;
+}
+
+export interface FantasyVfxShaderSpec {
+  id: string;
+  name: string;
+  skillStyle: SkillStyleId;
+  primaryColor: string;
+  secondaryColor: string;
+  particleCount: number;
+  blendMode: 'additive' | 'screen';
+  glslFragmentSnippet: string;
+  description: string;
+}
+
+export interface DirectorCreativePlan {
+  seed: number;
+  directorPersona: string;
+  uniqueTitle: string;
+  storyPlot: string;
+  funLoopTwist: string;
+  enemyBehaviorTwist: string;
+  visualDirection: string;
+  audioDirection: string;
+  dubbingRequired: boolean;
+  dubbingReason: string;
+  dubbingLines: GeneratedDubbingSpec[];
+  vfxShader: FantasyVfxShaderSpec;
+  movementChoreography: CharacterAnimState[];
+  top50EngineRefs: Array<{ id: string; name: string; score: number }>;
+  audiovisualAssetRefs: string[];
+  groundingSources?: Array<{ title: string; uri: string }>;
+  aiPowered?: boolean;
+}
+
+export interface CustomFeatureModuleResult {
+  ok: boolean;
+  requestText: string;
+  moduleTitle: string;
+  summary: string;
+  bytecodeScript: string;
+  speedMulDelta: number;
+  gravityMulDelta: number;
+  rules: EventSheetRule[];
+  shaderId?: string;
+  dubbingEnabled?: boolean;
+  aiGenerated: boolean;
+}
+
+export type FreeAssetCategory = 'pixel' | '2d_art' | '3d_glb';
+
+export interface FreeAssetEntry {
+  id: string;
+  title: string;
+  sourcePack: 'Kenney CC0' | 'Quaternius CC0' | 'KayKit CC0' | 'OpenGameArt CC0' | 'Mixamo Biped';
+  license: 'CC0-1.0';
+  category: FreeAssetCategory;
+  dimension: '2D' | '2.5D' | '3D';
+  archetype: 'character' | 'prop' | 'citadel' | 'crystal';
+  triEstimate: number;
+  tags: string[];
+  palette: [string, string, string, string];
+  summary: string;
+  rigStandard?: string;
+}
+
+
 

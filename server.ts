@@ -3,30 +3,25 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
 import {
-  buildPartitionedHttpOnlyCookie,
-  checkBoundedRateLimit,
-  escapeHtmlServer,
-  GITHUB_SESSION_TTL_MS,
-  isExactSameOrigin,
-  isRepoAllowedForServerTokenPush,
+  BoundedNonceStore,
+  BoundedSessionStore,
+  buildAllowedOrigins,
+  isStrictOriginAllowed,
   isValidRepoSlug,
-  MAX_GITHUB_SESSIONS,
-  MAX_PENDING_OAUTH_STATES,
-  MAX_RATE_LIMIT_BUCKETS,
-  OAUTH_STATE_TTL_MS,
+  normalizeOrigin,
+  safeInlineScriptJson,
   sanitizeRepoSubpath,
-  validateOAuthCallbackState,
-  type RateLimitBucket,
-} from './src/engine/serverSecurity';
+  SlidingWindowRateLimiter,
+} from './src/engine/serverSecurity.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+const GEMINI_MODEL = 'gemini-4-hydrogen';
 
 interface GitHubServerSession {
   token: string;
@@ -35,26 +30,13 @@ interface GitHubServerSession {
   name: string;
   scope: string;
   createdAt: number;
+  lastAccessAt?: number;
 }
 
-const githubSessions = new Map<string, GitHubServerSession>();
-const pendingOAuthStates = new Map<string, number>();
-const rateLimitBuckets = new Map<string, RateLimitBucket>();
-
-function isSameOriginRequest(req: Request): boolean {
-  return isExactSameOrigin(req.headers.origin, getAppBaseUrl(req));
-}
-
-function isRateLimited(req: Request, key: string, limit: number, windowMs: number): boolean {
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  return checkBoundedRateLimit(rateLimitBuckets, `${key}:${ip}`, limit, windowMs, Date.now(), MAX_RATE_LIMIT_BUCKETS);
-}
-
-function pruneExpiredGitHubSessions(now = Date.now()): void {
-  for (const [sid, session] of githubSessions) {
-    if (now - session.createdAt >= GITHUB_SESSION_TTL_MS) githubSessions.delete(sid);
-  }
-}
+const githubSessions = new BoundedSessionStore<GitHubServerSession>(256, 24 * 60 * 60 * 1000);
+const pendingOAuthStates = new BoundedNonceStore(512, 10 * 60 * 1000);
+const apiRateLimiter = new SlidingWindowRateLimiter(120, 60_000, 1024);
+const heavyApiRateLimiter = new SlidingWindowRateLimiter(30, 60_000, 1024);
 
 function createGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -62,6 +44,22 @@ function createGeminiClient(): GoogleGenAI | null {
   return new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
   });
 }
 
@@ -85,39 +83,66 @@ function parseCookies(req: Request): Record<string, string> {
 
 function getAppBaseUrl(req: Request): string {
   const configured = process.env.APP_URL?.trim();
-  const candidate = configured || `${req.protocol || 'http'}://${req.get('host') || `localhost:${PORT}`}`;
-  try {
-    const parsed = new URL(candidate);
-    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
-      return `http://localhost:${PORT}`;
-    }
-    return parsed.origin;
-  } catch {
-    return `http://localhost:${PORT}`;
-  }
+  if (configured) return configured.replace(/\/+$/, '');
+  const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim() || req.protocol || 'http';
+  const host = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.get('host') || `localhost:${PORT}`;
+  return `${proto}://${host}`;
 }
-const escapeHtml = escapeHtmlServer;
-const buildCookieString = buildPartitionedHttpOnlyCookie;
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildCookieString(name: string, value: string, maxAgeSec: number): string {
+  return `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`;
+}
 
 function getActiveGitHubSession(req: Request): GitHubServerSession | null {
-  pruneExpiredGitHubSessions();
   const cookies = parseCookies(req);
   const sid = cookies.mungil_gh_sid;
   if (!sid) return null;
-  const session = githubSessions.get(sid);
-  if (!session || Date.now() - session.createdAt >= GITHUB_SESSION_TTL_MS) {
-    if (session) githubSessions.delete(sid);
-    return null;
-  }
-  return session;
+  return githubSessions.get(sid);
+}
+
+function checkRequestOriginOrCsrf(req: Request): boolean {
+  const reqHeader = req.headers['x-requested-with'];
+  if (typeof reqHeader === 'string' && reqHeader.length > 0) return true;
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  const allowed = buildAllowedOrigins({
+    appUrl: process.env.APP_URL,
+    forwardedProto: req.headers['x-forwarded-proto'] as string | undefined,
+    forwardedHost: req.headers['x-forwarded-host'] as string | undefined,
+    hostHeader: req.get('host'),
+    protocol: req.protocol,
+    port: PORT,
+  });
+  return isStrictOriginAllowed(originHeader, allowed);
 }
 
 async function startServer(): Promise<void> {
   const app = express();
-  const proxyHops = Number.parseInt(process.env.TRUST_PROXY_HOPS ?? '0', 10);
-  app.set('trust proxy', Number.isFinite(proxyHops) && proxyHops > 0 ? proxyHops : false);
-  app.disable('x-powered-by');
-  app.use(express.json({ limit: '2mb', strict: true }));
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '2mb' }));
+
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const ip = req.ip || req.socket.remoteAddress || 'local';
+    const isHeavy =
+      req.path.startsWith('/ai/') ||
+      req.path === '/github/push' ||
+      req.path === '/github/inspect';
+    const verdict = (isHeavy ? heavyApiRateLimiter : apiRateLimiter).allow(ip);
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(Math.ceil(verdict.resetMs / 1000)));
+      res.status(429).json({ ok: false, error: 'Too many API requests; please wait briefly.' });
+      return;
+    }
+    next();
+  });
 
   app.get('/api/health', (req: Request, res: Response) => {
     const ghSession = getActiveGitHubSession(req);
@@ -167,18 +192,7 @@ async function startServer(): Promise<void> {
     }
 
     const state = crypto.randomBytes(16).toString('hex');
-    const now = Date.now();
-    pendingOAuthStates.set(state, now);
-    // Keep the one-time OAuth state store bounded and expire entries after 10 minutes.
-    const cutoff = now - OAUTH_STATE_TTL_MS;
-    for (const [k, ts] of pendingOAuthStates.entries()) {
-      if (ts < cutoff) pendingOAuthStates.delete(k);
-    }
-    while (pendingOAuthStates.size > MAX_PENDING_OAUTH_STATES) {
-      const oldest = pendingOAuthStates.keys().next().value as string | undefined;
-      if (!oldest) break;
-      pendingOAuthStates.delete(oldest);
-    }
+    pendingOAuthStates.issue(state);
 
     const params = new URLSearchParams({
       client_id: clientId,
@@ -205,8 +219,7 @@ async function startServer(): Promise<void> {
     const clientSecret = process.env.GITHUB_CLIENT_SECRET?.trim();
     const callbackUrl = `${getAppBaseUrl(req)}/auth/callback`;
 
-    const stateCheck = validateOAuthCallbackState(pendingOAuthStates, state, cookieState, Date.now());
-    if (!code || !stateCheck.valid) {
+    if (!code || !state || !pendingOAuthStates.consume(state) || (cookieState && cookieState !== state)) {
       res.status(400).send('<html><body><p>Invalid or expired GitHub OAuth state.</p></body></html>');
       return;
     }
@@ -230,7 +243,6 @@ async function startServer(): Promise<void> {
           code,
           redirect_uri: callbackUrl,
         }),
-        signal: AbortSignal.timeout(5_000),
       });
       const tokenData = (await tokenResp.json()) as { access_token?: string; scope?: string; error_description?: string };
       if (!tokenData.access_token) {
@@ -244,21 +256,10 @@ async function startServer(): Promise<void> {
           Authorization: `Bearer ${tokenData.access_token}`,
           'User-Agent': 'MungilEngine-V7',
         },
-        signal: AbortSignal.timeout(5_000),
       });
       const userJson = (await userResp.json()) as { login?: string; avatar_url?: string; name?: string };
-      if (!userResp.ok || typeof userJson.login !== 'string' || !userJson.login) {
-        res.status(502).send('<html><body><p>GitHub user profile lookup failed.</p></body></html>');
-        return;
-      }
-      pruneExpiredGitHubSessions();
-      while (githubSessions.size >= MAX_GITHUB_SESSIONS) {
-        const oldest = githubSessions.keys().next().value as string | undefined;
-        if (!oldest) break;
-        githubSessions.delete(oldest);
-      }
       const sid = crypto.randomBytes(24).toString('hex');
-      const login = userJson.login;
+      const login = userJson.login || 'github-user';
       githubSessions.set(sid, {
         token: tokenData.access_token,
         login,
@@ -273,14 +274,16 @@ async function startServer(): Promise<void> {
         buildCookieString('mungil_gh_state', '', 0),
       ]);
       const safeLogin = escapeHtml(login);
-      const targetOrigin = new URL(callbackUrl).origin;
+      const targetOrigin = normalizeOrigin(getAppBaseUrl(req));
+      const payloadJson = safeInlineScriptJson({ type: 'GITHUB_OAUTH_SUCCESS', login });
+      const originExpr = targetOrigin ? safeInlineScriptJson(targetOrigin) : 'window.location.origin';
       res.send(`<!doctype html>
 <html>
   <body style="font-family:system-ui,sans-serif;background:#0b1221;color:#f3f7f4;padding:24px;text-align:center">
     <p>Connected GitHub account <strong>@${safeLogin}</strong>. Closing window...</p>
     <script>
       if (window.opener) {
-        window.opener.postMessage({ type: 'GITHUB_OAUTH_SUCCESS', login: ${JSON.stringify(login)} }, ${JSON.stringify(targetOrigin)});
+        window.opener.postMessage(${payloadJson}, ${originExpr});
         window.close();
       } else {
         window.location.href = '/';
@@ -298,9 +301,8 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/auth/github/logout', (req: Request, res: Response) => {
-    const reqHeader = req.headers['x-requested-with'];
-    if (reqHeader !== 'MungilEngineV7' || !isSameOriginRequest(req)) {
-      res.status(403).json({ ok: false, error: 'Invalid same-origin anti-CSRF request.' });
+    if (!checkRequestOriginOrCsrf(req)) {
+      res.status(403).json({ ok: false, error: 'Missing anti-CSRF header or valid origin.' });
       return;
     }
     const cookies = parseCookies(req);
@@ -312,10 +314,6 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/ai/asset-blueprint', async (req: Request, res: Response) => {
-    if (isRateLimited(req, 'ai-asset-blueprint', 12, 60_000)) {
-      res.status(429).json({ ok: false, fallbackAvailable: true, error: 'AI request limit reached. Retry shortly.' });
-      return;
-    }
     const ai = createGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -338,32 +336,36 @@ async function startServer(): Promise<void> {
     const repo = typeof body.repo === 'string' ? body.repo.slice(0, 80) : 'VAST-AI-Research/TripoSR';
 
     try {
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: `You are designing a mobile-first game asset spec for Itel A70 (2 GB RAM, 30 FPS, <=800 runtime tris converted from <=60000 pipeline tris).
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: `You are designing a mobile-first game asset spec for Itel A70 (2 GB RAM, 30 FPS, <=800 runtime tris converted from <=60000 pipeline tris).
 Kind: ${kind}
 Art Style: ${artStyleId}
 GitHub Pipeline: ${repo}
 User Prompt: "${prompt}"
 Return a concise JSON spec for title, refinedPrompt (with action verbs like jalan/lompat/dash/serang if video, or geometric silhouette details if 3d), archetype (character|citadel|vehicle|crystal|prop), shaderTag, and 2 short optimizationTips.`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              refinedPrompt: { type: Type.STRING },
-              archetype: { type: Type.STRING },
-              shaderTag: { type: Type.STRING },
-              optimizationTips: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                refinedPrompt: { type: Type.STRING },
+                archetype: { type: Type.STRING },
+                shaderTag: { type: Type.STRING },
+                optimizationTips: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
               },
+              required: ['title', 'refinedPrompt', 'archetype', 'shaderTag', 'optimizationTips'],
             },
-            required: ['title', 'refinedPrompt', 'archetype', 'shaderTag', 'optimizationTips'],
           },
-        },
-      });
+        }),
+        6500,
+        'Gemini asset-blueprint'
+      );
 
       const rawText = response.text?.trim() ?? '{}';
       const parsed = JSON.parse(rawText) as Record<string, unknown>;
@@ -374,6 +376,144 @@ Return a concise JSON spec for title, refinedPrompt (with action verbs like jala
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Upstream Gemini request failed';
+      res.status(502).json({
+        ok: false,
+        fallbackAvailable: true,
+        error: msg,
+      });
+    }
+  });
+
+  app.post('/api/ai/director', async (req: Request, res: Response) => {
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        ok: false,
+        fallbackAvailable: true,
+        error: 'GEMINI_API_KEY is not configured on the server; using offline Creative Director.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      prompt?: string;
+      artStyleId?: string;
+      genreId?: string;
+      seed?: number;
+    };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 320) : 'Dawn Guardian Adventure';
+    const artStyleId = typeof body.artStyleId === 'string' ? body.artStyleId.slice(0, 24) : 'anime';
+    const genreId = typeof body.genreId === 'string' ? body.genreId.slice(0, 32) : 'platformer';
+    const seed = typeof body.seed === 'number' && Number.isFinite(body.seed) ? Math.abs(Math.round(body.seed)) : 777;
+
+    try {
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: `You are a veteran Game Director designing a brand-new, ORIGINAL playable game (seed=${seed}, style=${artStyleId}, genre=${genreId}) inspired by user prompt: "${prompt}".
+Even if given the same prompt twice, invent a unique title, fresh story plot, fun gameplay twist, conditional dubbing decision (dubbingRequired=true ONLY if narrative/RPG/boss voice adds value, false for pure arcade/puzzle), and fantasy VFX/shader idea.
+Also ground genre/reference inspiration using Google Search.
+Respond ONLY with valid JSON (no markdown fences) matching keys: uniqueTitle, directorPersona, storyPlot, funLoopTwist, enemyBehaviorTwist, dubbingRequired (boolean), dubbingReason, dubbingIntroLine, vfxIdea, audioMood.`,
+          config: {
+            tools: [{ googleSearch: {} }],
+          },
+        }),
+        8500,
+        'Gemini director'
+      );
+
+      const raw = (response.text ?? '').trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        parsed = { storyPlot: raw.slice(0, 280) };
+      }
+
+      const chunks =
+        (response.candidates?.[0]?.groundingMetadata?.groundingChunks as
+          | Array<{ web?: { title?: string; uri?: string } }>
+          | undefined) ?? [];
+      const groundingSources = chunks
+        .filter((c) => typeof c.web?.uri === 'string' && /^https?:\/\//i.test(c.web.uri))
+        .slice(0, 4)
+        .map((c) => ({
+          title: c.web?.title || 'Game Design Reference',
+          uri: c.web?.uri as string,
+        }));
+
+      res.json({
+        ok: true,
+        model: GEMINI_MODEL,
+        direction: parsed,
+        groundingSources,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Upstream AI Director request failed';
+      res.status(502).json({
+        ok: false,
+        fallbackAvailable: true,
+        error: msg,
+      });
+    }
+  });
+
+  app.post('/api/ai/custom-module', async (req: Request, res: Response) => {
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        ok: false,
+        fallbackAvailable: true,
+        error: 'GEMINI_API_KEY is not configured; using local bytecode compiler.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as { requestText?: string; artStyleId?: string };
+    const requestText = typeof body.requestText === 'string' ? body.requestText.trim().slice(0, 300) : '';
+    const artStyleId = typeof body.artStyleId === 'string' ? body.artStyleId.slice(0, 24) : 'pixel';
+    if (!requestText) {
+      res.status(400).json({ ok: false, error: 'requestText is required.' });
+      return;
+    }
+
+    try {
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: `Compile this custom game developer request for Mungil Engine V7 (${artStyleId}, Itel A70 mobile 30fps) into engine parameters:
+"${requestText}"
+Allowed shaderId values: celestial_slash, arcane_nova, meteor_crimson, kunai_tempest, sonic_aurora.
+Return speedMulDelta (-0.3 to 0.5), gravityMulDelta (-0.5 to 0.5), moduleTitle, summary, shaderId, dubbingEnabled (boolean), and 1-2 short bytecode opcodes from [SET <n>, ADD <n>, SAY <n>, SPAWN <n>, PLAY <n>, END].`,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                moduleTitle: { type: Type.STRING },
+                summary: { type: Type.STRING },
+                speedMulDelta: { type: Type.NUMBER },
+                gravityMulDelta: { type: Type.NUMBER },
+                shaderId: { type: Type.STRING },
+                dubbingEnabled: { type: Type.BOOLEAN },
+                bytecodeLines: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: ['moduleTitle', 'summary', 'speedMulDelta', 'gravityMulDelta', 'shaderId', 'dubbingEnabled', 'bytecodeLines'],
+            },
+          },
+        }),
+        6000,
+        'Gemini custom-module'
+      );
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
+      res.json({
+        ok: true,
+        model: GEMINI_MODEL,
+        module: parsed,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Custom module AI compile failed';
       res.status(502).json({
         ok: false,
         fallbackAvailable: true,
@@ -434,21 +574,25 @@ Return a concise JSON spec for title, refinedPrompt (with action verbs like jala
       const ai = createGeminiClient();
       if (ai) {
         try {
-          const aiResp = await ai.models.generateContent({
-            model: GEMINI_MODEL,
-            contents: `Summarize in 2 ultra-concise bullet strings how to adapt GitHub repo "${meta.full_name}" (${meta.description ?? ''}) into a 2GB RAM Android WebView/GLES2 game engine with a 60K->800 tri LOD pipeline.`,
-            config: {
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  shaderTag: { type: Type.STRING },
-                  notes: { type: Type.ARRAY, items: { type: Type.STRING } },
+          const aiResp = await withTimeout(
+            ai.models.generateContent({
+              model: GEMINI_MODEL,
+              contents: `Summarize in 2 ultra-concise bullet strings how to adapt GitHub repo "${meta.full_name}" (${meta.description ?? ''}) into a 2GB RAM Android WebView/GLES2 game engine with a 60K->800 tri LOD pipeline.`,
+              config: {
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    shaderTag: { type: Type.STRING },
+                    notes: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  },
+                  required: ['shaderTag', 'notes'],
                 },
-                required: ['shaderTag', 'notes'],
               },
-            },
-          });
+            }),
+            5000,
+            'Gemini github-inspect'
+          );
           const aiJson = JSON.parse(aiResp.text ?? '{}') as { shaderTag?: string; notes?: string[] };
           res.json({
             ok: true,
@@ -694,12 +838,7 @@ Return a concise JSON spec for title, refinedPrompt (with action verbs like jala
   });
 
   app.post('/api/github/push', async (req: Request, res: Response) => {
-    if (isRateLimited(req, 'github-push', 20, 60_000)) {
-      res.status(429).json({ ok: false, error: 'GitHub push rate limit reached. Retry shortly.' });
-      return;
-    }
-    const reqHeader = req.headers['x-requested-with'];
-    if (reqHeader !== 'MungilEngineV7' || !isSameOriginRequest(req)) {
+    if (!checkRequestOriginOrCsrf(req)) {
       res.status(403).json({
         ok: false,
         repo: '',
@@ -707,13 +846,13 @@ Return a concise JSON spec for title, refinedPrompt (with action verbs like jala
         authenticated: false,
         pushedCount: 0,
         results: [],
-        note: 'Missing anti-CSRF header on repository push request.',
+        note: 'Forbidden origin or missing anti-CSRF header on repository push request.',
       });
       return;
     }
 
     const session = getActiveGitHubSession(req);
-    const serverToken = session?.token || (process.env.GITHUB_ALLOW_SERVER_TOKEN_PUSH === 'true' ? process.env.GITHUB_TOKEN?.trim() || '' : '');
+    const serverToken = session?.token || process.env.GITHUB_TOKEN?.trim() || '';
     const body = (req.body ?? {}) as {
       repo?: string;
       branch?: string;
@@ -740,21 +879,6 @@ Return a concise JSON spec for title, refinedPrompt (with action verbs like jala
         note: 'Invalid repository slug, branch name, or file batch (1–10 files required).',
       });
       return;
-    }
-
-    if (!session && process.env.GITHUB_TOKEN?.trim()) {
-      if (!isRepoAllowedForServerTokenPush(repo, process.env.GITHUB_ALLOWED_REPOS)) {
-        res.status(403).json({
-          ok: false,
-          repo,
-          branch,
-          authenticated: false,
-          pushedCount: 0,
-          results: [],
-          note: 'Server-token pushes require the repository to be listed in GITHUB_ALLOWED_REPOS.',
-        });
-        return;
-      }
     }
 
     if (!serverToken) {

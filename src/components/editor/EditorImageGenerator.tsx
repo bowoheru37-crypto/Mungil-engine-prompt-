@@ -5,6 +5,11 @@ import { drawBowoCharacter, drawGroundTile, drawTreeAsset, getStyleSpec } from '
 import { soundEngine } from '../../engine/audio';
 import { encodeIndexedImage, hexPaletteToRgba } from '../../engine/binaryFoundation';
 import {
+  FREE_ASSET_CATALOG,
+  filterFreeAssets,
+  materializeFreeAsset,
+} from '../../engine/freeAssetsCatalog';
+import {
   analyzeRgbaToStyledAsset,
   ATELIER_PRESETS,
   extrudeImageAnalysisToMesh3D,
@@ -16,6 +21,12 @@ import {
   imageAnalysisToCharacterSpec,
   parseAtelierSetupJson,
 } from '../../engine/generators';
+import {
+  buildGlbBinary,
+  inspectImageBinaryHeader,
+  sliceSpriteSheetRgba,
+  svgTextToSpriteAnalysis,
+} from '../../engine/mediaProcessors';
 import { renderMesh3DPreview, renderMode7Horizon } from '../../engine/pseudo3d';
 import {
   ART_STYLE_SHORT_OPTIONS,
@@ -28,18 +39,20 @@ import type {
   AudiovisualAssetItem,
   Camera3DPresetId,
   CharacterAnimState,
+  FreeAssetCategory,
+  FreeAssetEntry,
   GeneratedCharacterSpec,
   GeneratedMesh3DSpec,
   GeneratedSceneAssetSpec,
   GeneratedUiScreenAssetSpec,
+  ImageBinaryHeaderInfo,
   ImageUploadAnalysisSpec,
   PromptGenerationTraits,
+  SpriteSheetSliceResult,
   StyleOverrides,
   WeatherKind,
 } from '../../engine/types';
-
-import { parseUniversalAssetBytes, type UniversalParsedAsset } from '../../engine/universalAssetImporter';
-import type { SandboxCustomAssetSlot } from '../../engine/openWorldSandbox';
+import { importUniversalAssetBytes } from '../../engine/universalAssetImporter';
 
 type ImageSubMode = 'character' | 'scene' | 'ui' | 'mesh3d' | 'upload';
 
@@ -52,9 +65,9 @@ interface EditorImageGeneratorProps {
   styleOverrides: StyleOverrides;
   customCharacter: GeneratedCharacterSpec | null;
   onApplyCharacter: (char: GeneratedCharacterSpec | null) => void;
+  onApplyPropMesh?: (mesh: GeneratedMesh3DSpec | null) => void;
   cameraPreset: Camera3DPresetId;
   onSaveAsset: (item: AudiovisualAssetItem) => void;
-  onBindSandboxAsset?: (slot: SandboxCustomAssetSlot) => void;
 }
 
 function downloadBytes(name: string, bytes: Uint8Array, mime = 'application/octet-stream') {
@@ -88,15 +101,14 @@ export function EditorImageGenerator({
   styleOverrides,
   customCharacter,
   onApplyCharacter,
+  onApplyPropMesh,
   cameraPreset,
   onSaveAsset,
-  onBindSandboxAsset,
 }: EditorImageGeneratorProps) {
   const [subMode, setSubMode] = useState<ImageSubMode>('character');
   const [seed, setSeed] = useState(() => customCharacter?.seed ?? 404);
   const [statusMsg, setStatusMsg] = useState('');
-  const [universalAsset, setUniversalAsset] = useState<UniversalParsedAsset | null>(null);
-  const [uploadedSpriteUrl, setUploadedSpriteUrl] = useState<string | null>(null);
+  const [aiAssisting, setAiAssisting] = useState(false);
 
   // Character state
   const [charDim, setCharDim] = useState<'2D' | '3D-Stack'>(() => customCharacter?.dimension ?? '3D-Stack');
@@ -136,12 +148,28 @@ export function EditorImageGenerator({
   );
   const meshCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Upload Image -> 2D/3D AI state
+  // Upload Image -> 2D/3D AI + Sprite Sheet Slicer state
   const [uploadRes, setUploadRes] = useState<16 | 24 | 32>(24);
   const [uploadAutoBg, setUploadAutoBg] = useState(true);
   const [uploadOutline, setUploadOutline] = useState(true);
-  const [uploadRawRgba, setUploadRawRgba] = useState<{ data: Uint8ClampedArray; w: number; h: number; name: string } | null>(null);
+  const [uploadPreserveOriginal, setUploadPreserveOriginal] = useState(true);
+  const [uploadRawRgba, setUploadRawRgba] = useState<{
+    data: Uint8ClampedArray;
+    w: number;
+    h: number;
+    name: string;
+    originalImageDataUrl?: string;
+    originalWidth?: number;
+    originalHeight?: number;
+  } | null>(null);
+  const [uploadFullSheetRgba, setUploadFullSheetRgba] = useState<{ data: Uint8ClampedArray; w: number; h: number; name: string } | null>(null);
   const [uploadedAnalysis, setUploadedAnalysis] = useState<ImageUploadAnalysisSpec | null>(null);
+  const [imageHeaderInfo, setImageHeaderInfo] = useState<ImageBinaryHeaderInfo | null>(null);
+  const [sliceGrid, setSliceGrid] = useState<{ cols: number; rows: number }>({ cols: 1, rows: 1 });
+  const [sliceResult, setSliceResult] = useState<SpriteSheetSliceResult | null>(null);
+  const [activeSliceIdx, setActiveSliceIdx] = useState(0);
+  const [freeFilter, setFreeFilter] = useState<'all' | FreeAssetCategory>('all');
+
   const uploadCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const style = getStyleSpec(traits.artStyleId, customPalettes);
@@ -157,7 +185,9 @@ export function EditorImageGenerator({
         prev.primaryColor === customCharacter.primaryColor &&
         prev.dimension === customCharacter.dimension &&
         prev.hairStyle === customCharacter.hairStyle &&
-        prev.skillStyle === customCharacter.skillStyle
+        prev.skillStyle === customCharacter.skillStyle &&
+        prev.preserveOriginalGraphics === customCharacter.preserveOriginalGraphics &&
+        prev.originalImageDataUrl === customCharacter.originalImageDataUrl
       ) {
         return prev;
       }
@@ -328,7 +358,7 @@ export function EditorImageGenerator({
     });
   }, [cameraPreset, meshLod, meshSpec, meshWireframe, meshYawDeg, subMode]);
 
-  // Upload Analysis render
+  // Upload Analysis render (Exact lossless image OR stylized pixel preview)
   useEffect(() => {
     if (subMode !== 'upload' || !uploadedAnalysis) return;
     const canvas = uploadCanvasRef.current;
@@ -336,24 +366,73 @@ export function EditorImageGenerator({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.fillStyle = style.palette[0];
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const n = uploadedAnalysis.resolution;
-    const cell = Math.floor(Math.min(canvas.width, canvas.height) * 0.8 / n);
-    const ox = Math.floor((canvas.width - n * cell) * 0.5);
-    const oy = Math.floor((canvas.height - n * cell) * 0.5);
+    const drawGridFallback = () => {
+      ctx.fillStyle = style.palette[0];
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const n = uploadedAnalysis.resolution;
+      const cell = Math.floor((Math.min(canvas.width, canvas.height) * 0.8) / n);
+      const ox = Math.floor((canvas.width - n * cell) * 0.5);
+      const oy = Math.floor((canvas.height - n * cell) * 0.5);
 
-    for (let r = 0; r < n; r++) {
-      for (let c = 0; c < n; c++) {
-        const idx = uploadedAnalysis.grid[r]?.[c] ?? 0;
-        if (!idx) continue;
-        const hex = uploadedAnalysis.palette[idx];
-        if (!hex) continue;
-        ctx.fillStyle = hex;
-        ctx.fillRect(ox + c * cell, oy + r * cell, cell, cell);
+      for (let r = 0; r < n; r++) {
+        for (let c = 0; c < n; c++) {
+          const idx = uploadedAnalysis.grid[r]?.[c] ?? 0;
+          if (!idx) continue;
+          const hex = uploadedAnalysis.palette[idx];
+          if (!hex) continue;
+          ctx.fillStyle = hex;
+          ctx.fillRect(ox + c * cell, oy + r * cell, cell, cell);
+        }
       }
+    };
+
+    if (uploadPreserveOriginal && uploadedAnalysis.originalImageDataUrl) {
+      let cancelled = false;
+      const renderLossless = (imgEl: HTMLImageElement) => {
+        if (cancelled) return;
+        // Subtle dark checkerboard background to show preserved alpha transparency
+        const tile = 16;
+        for (let y = 0; y < canvas.height; y += tile) {
+          for (let x = 0; x < canvas.width; x += tile) {
+            ctx.fillStyle = ((x / tile + y / tile) & 1) === 0 ? '#0f172a' : '#1e293b';
+            ctx.fillRect(x, y, tile, tile);
+          }
+        }
+        const pad = 18;
+        const availW = canvas.width - pad * 2;
+        const availH = canvas.height - pad * 2;
+        const natW = Math.max(1, imgEl.naturalWidth || uploadedAnalysis.originalWidth || 128);
+        const natH = Math.max(1, imgEl.naturalHeight || uploadedAnalysis.originalHeight || 128);
+        const fit = Math.min(availW / natW, availH / natH);
+        const dw = Math.round(natW * fit);
+        const dh = Math.round(natH * fit);
+        const dx = Math.round((canvas.width - dw) * 0.5);
+        const dy = Math.round((canvas.height - dh) * 0.5);
+        ctx.imageSmoothingEnabled = !(natW <= 64 && natH <= 64);
+        ctx.drawImage(imgEl, dx, dy, dw, dh);
+        ctx.imageSmoothingEnabled = true;
+
+        ctx.fillStyle = 'rgba(2,6,23,0.78)';
+        ctx.fillRect(8, 8, 224, 22);
+        ctx.fillStyle = '#34d399';
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText(`EXACT ORIGINAL · ${natW}x${natH}px`, 14, 22);
+      };
+
+      const img = new Image();
+      img.onload = () => renderLossless(img);
+      img.onerror = drawGridFallback;
+      img.src = uploadedAnalysis.originalImageDataUrl;
+      if (img.complete && img.naturalWidth > 0) {
+        renderLossless(img);
+      }
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [style.palette, subMode, uploadedAnalysis]);
+
+    drawGridFallback();
+  }, [style.palette, subMode, uploadPreserveOriginal, uploadedAnalysis]);
 
   const regenerateCurrent = (seedOverride?: number) => {
     const nextSeed =
@@ -404,9 +483,16 @@ export function EditorImageGenerator({
           addOutline: uploadOutline,
           dither: true,
           title: uploadRawRgba.name,
+          originalImageDataUrl: uploadRawRgba.originalImageDataUrl,
+          originalWidth: uploadRawRgba.originalWidth,
+          originalHeight: uploadRawRgba.originalHeight,
         });
         setUploadedAnalysis(analysis);
-        setStatusMsg(`Converted "${uploadRawRgba.name}" into ${traits.artStyleId} sprite`);
+        setStatusMsg(
+          uploadPreserveOriginal && analysis.originalImageDataUrl
+            ? `Preserved exact "${uploadRawRgba.name}" (${analysis.originalWidth}x${analysis.originalHeight})`
+            : `Converted "${uploadRawRgba.name}" into ${traits.artStyleId} sprite`
+        );
       } else {
         // Synthesize deterministic sample RGBA if no file chosen yet
         const sz = 24;
@@ -437,71 +523,274 @@ export function EditorImageGenerator({
     }
   };
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    const parsed = parseUniversalAssetBytes(file.name, bytes);
-    setUniversalAsset(parsed);
-
-    if (file.name.toLowerCase().endsWith('.json')) {
-      const text = new TextDecoder().decode(bytes);
-      const atelierParsed = parseAtelierSetupJson(text);
-      if (atelierParsed.ok && atelierParsed.character) {
-        setCharSpec(atelierParsed.character);
-        onApplyCharacter(atelierParsed.character);
-        setSubMode('character');
-        setStatusMsg('Imported Atelier character setup JSON');
+  const handleAiBlueprintAssist = async () => {
+    setAiAssisting(true);
+    setStatusMsg('Querying free-tier server blueprint assistant...');
+    try {
+      const resp = await fetch('/api/ai/asset-blueprint', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: subMode,
+          prompt: promptText || 'Dawn Guardian Knight',
+          artStyleId: traits.artStyleId,
+        }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        spec?: { title?: string; refinedPrompt?: string; archetype?: string; optimizationTips?: string[] };
+      };
+      if (!resp.ok || !json.ok || !json.spec) {
+        setStatusMsg(json.error || `Server blueprint unavailable (HTTP ${resp.status}) — offline generator active`);
         return;
       }
+      const nextSeed = (seed + 97) % 99999;
+      setSeed(nextSeed);
+      const refined = json.spec.refinedPrompt || promptText;
+      if (subMode === 'mesh3d') {
+        const nextMesh = generateMesh3DFromPrompt(nextSeed, refined, meshArch, 'gh_tripo_sr', false);
+        setMeshSpec(nextMesh);
+      } else if (subMode === 'character') {
+        const archArg = charArchetype === 'Auto' ? undefined : charArchetype;
+        const nextChar = generateCharacter(nextSeed, charDim, archArg, traits, refined);
+        setCharSpec(nextChar);
+        onApplyCharacter(nextChar);
+      }
+      setStatusMsg(`AI Blueprint: ${json.spec.title ?? 'Refined'} · ${json.spec.optimizationTips?.[0] ?? 'A70 budget verified'}`);
+    } catch {
+      setStatusMsg('Server unreachable — offline procedural generator remains active');
+    } finally {
+      setAiAssisting(false);
     }
+  };
 
-    if (parsed.category === 'image' && parsed.imageInfo) {
-      const blob =
-        parsed.imageInfo.format === 'svg' && parsed.imageInfo.sanitizedSvg
-          ? new Blob([parsed.imageInfo.sanitizedSvg], { type: 'image/svg+xml' })
-          : new Blob([bytes], {
-              type: parsed.imageInfo.format === 'webp' ? 'image/webp' : 'image/png',
-            });
-      const blobUrl = URL.createObjectURL(blob);
+  const applySliceGrid = (cols: number, rows: number, sheetSrc = uploadFullSheetRgba) => {
+    setSliceGrid({ cols, rows });
+    if (!sheetSrc || (cols === 1 && rows === 1)) {
+      setSliceResult(null);
+      setActiveSliceIdx(0);
+      return;
+    }
+    const res = sliceSpriteSheetRgba(
+      sheetSrc.data,
+      sheetSrc.w,
+      sheetSrc.h,
+      cols,
+      rows,
+      traits.artStyleId,
+      sheetSrc.name.replace(/\.[^.]+$/, '')
+    );
+    setSliceResult(res);
+    setActiveSliceIdx(0);
+    if (res.frames[0]) {
+      setUploadedAnalysis(res.frames[0]);
+      setStatusMsg(`Sliced ${cols}x${rows} sprite sheet (${res.frameCount} frames · ${res.frameWidth}x${res.frameHeight}px/frame)`);
+    }
+  };
+
+  const processUploadedFile = (file: File, autoEquipCharacter = false) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const buf = reader.result as ArrayBuffer;
+      const bytes = new Uint8Array(buf);
+      const lower = file.name.toLowerCase();
+
+      if (lower.endsWith('.json')) {
+        const text = new TextDecoder().decode(bytes);
+        const parsed = parseAtelierSetupJson(text);
+        if (parsed.ok && parsed.character) {
+          setCharSpec(parsed.character);
+          onApplyCharacter(parsed.character);
+          setSubMode('character');
+          setStatusMsg('Imported Atelier character setup JSON');
+          return;
+        }
+      }
+
+      // Universal binary / text importer (.glb, .stl, .ply, .obj, .svg, .png, .webp, .jpg, .bmp)
+      const imported = importUniversalAssetBytes(file.name, bytes);
+      if (imported.ok && imported.mesh) {
+        setMeshSpec(imported.mesh);
+        setSubMode('mesh3d');
+        setStatusMsg(
+          `Imported ${imported.kind.toUpperCase()} "${imported.title}" (${imported.originalTris} -> ${imported.runtimeTris} tris Itel A70 ready)`
+        );
+        soundEngine.playSfx('settings_save');
+        return;
+      }
+
+      if (imported.kind === 'svg' && imported.spriteAnalysis) {
+        setImageHeaderInfo(imported.imageHeader ?? inspectImageBinaryHeader(bytes, file.name));
+        setUploadedAnalysis(imported.spriteAnalysis);
+        setSliceResult(null);
+        if (autoEquipCharacter) {
+          const char = imageAnalysisToCharacterSpec(imported.spriteAnalysis, charDim, {
+            preserveOriginalGraphics: uploadPreserveOriginal,
+          });
+          const equipped = { ...char, hairStyle: traits.hairStyle, skillStyle: traits.skillStyle };
+          setCharSpec(equipped);
+          onApplyCharacter(equipped);
+          setSubMode('character');
+          setStatusMsg(`Equipped exact SVG "${file.name}" onto Hero (zero quality loss)`);
+        } else {
+          setSubMode('upload');
+          setStatusMsg(imported.imageHeader?.note || `Parsed SVG vector "${file.name}" losslessly`);
+        }
+        soundEngine.playSfx('settings_save');
+        return;
+      }
+
+      if (imported.imageHeader) {
+        setImageHeaderInfo(imported.imageHeader);
+      }
+
+      // Raster image decoding (.png, .webp, .jpg, .bmp) via Object URL -> Lossless DataURL + Analysis Canvas
+      const blob = new Blob([bytes], { type: file.type || 'image/png' });
+      const objUrl = URL.createObjectURL(blob);
       const img = new Image();
       img.onload = () => {
         try {
+          const natW = Math.max(1, img.naturalWidth);
+          const natH = Math.max(1, img.naturalHeight);
+
+          // 1) Exact lossless capture preserving aspect & alpha (capped at 512px max side for mobile VRAM)
+          const losslessMax = 512;
+          const lScale = Math.min(1, losslessMax / Math.max(natW, natH));
+          const lw = Math.max(1, Math.round(natW * lScale));
+          const lh = Math.max(1, Math.round(natH * lScale));
+          const lc = document.createElement('canvas');
+          lc.width = lw;
+          lc.height = lh;
+          const lctx = lc.getContext('2d');
+          let losslessDataUrl: string | undefined;
+          if (lctx) {
+            lctx.imageSmoothingEnabled = !(natW <= 64 && natH <= 64);
+            lctx.imageSmoothingQuality = 'high';
+            lctx.drawImage(img, 0, 0, lw, lh);
+            losslessDataUrl = lc.toDataURL('image/png');
+          }
+
+          // 2) Quantized fallback grid + 3D extrusion depth capture
           const c = document.createElement('canvas');
           c.width = uploadRes;
           c.height = uploadRes;
           const ctx = c.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(img, 0, 0, uploadRes, uploadRes);
-            const raw = ctx.getImageData(0, 0, uploadRes, uploadRes);
-            setUploadRawRgba({ data: raw.data, w: uploadRes, h: uploadRes, name: file.name });
-            const analysis = analyzeRgbaToStyledAsset(raw.data, uploadRes, uploadRes, {
-              resolution: uploadRes,
-              styleId: traits.artStyleId,
-              autoRemoveBg: uploadAutoBg,
-              addOutline: uploadOutline,
-              dither: true,
-              title: file.name,
-            });
-            setUploadedAnalysis(analysis);
-            setUploadedSpriteUrl(c.toDataURL('image/png'));
-            setStatusMsg(`Imported ${parsed.summary}`);
+          if (!ctx) return;
+          ctx.drawImage(img, 0, 0, uploadRes, uploadRes);
+          const raw = ctx.getImageData(0, 0, uploadRes, uploadRes);
+          setUploadRawRgba({
+            data: raw.data,
+            w: uploadRes,
+            h: uploadRes,
+            name: file.name,
+            originalImageDataUrl: losslessDataUrl,
+            originalWidth: lw,
+            originalHeight: lh,
+          });
+
+          // 3) Clamped sheet capture for sprite-sheet slicing (<= 256px max side)
+          const maxSide = 256;
+          const scale = Math.min(1, maxSide / Math.max(natW, natH));
+          const sw = Math.max(uploadRes, Math.round(natW * scale));
+          const sh = Math.max(uploadRes, Math.round(natH * scale));
+          const sc = document.createElement('canvas');
+          sc.width = sw;
+          sc.height = sh;
+          const sctx = sc.getContext('2d');
+          if (sctx) {
+            sctx.drawImage(img, 0, 0, sw, sh);
+            const fullRaw = sctx.getImageData(0, 0, sw, sh);
+            const sheetPayload = { data: fullRaw.data, w: sw, h: sh, name: file.name };
+            setUploadFullSheetRgba(sheetPayload);
+            if (sliceGrid.cols > 1 || sliceGrid.rows > 1) {
+              applySliceGrid(sliceGrid.cols, sliceGrid.rows, sheetPayload);
+            }
           }
+
+          const analysis = analyzeRgbaToStyledAsset(raw.data, uploadRes, uploadRes, {
+            resolution: uploadRes,
+            styleId: traits.artStyleId,
+            autoRemoveBg: uploadAutoBg,
+            addOutline: uploadOutline,
+            dither: true,
+            title: file.name,
+            originalImageDataUrl: losslessDataUrl,
+            originalWidth: lw,
+            originalHeight: lh,
+          });
+          setUploadedAnalysis(analysis);
+
+          if (autoEquipCharacter) {
+            const char = imageAnalysisToCharacterSpec(analysis, charDim, {
+              preserveOriginalGraphics: uploadPreserveOriginal,
+            });
+            const equipped = { ...char, hairStyle: traits.hairStyle, skillStyle: traits.skillStyle };
+            setCharSpec(equipped);
+            onApplyCharacter(equipped);
+            setSubMode('character');
+            setStatusMsg(`Equipped exact "${file.name}" (${lw}x${lh}px · lossless) onto Hero`);
+          } else {
+            const headerDesc = imported.imageHeader?.ok ? `${imported.imageHeader.note} · ` : '';
+            setStatusMsg(`${headerDesc}Loaded "${file.name}" (${lw}x${lh}px exact lossless ready)`);
+          }
+          soundEngine.playSfx('settings_save');
         } finally {
-          URL.revokeObjectURL(blobUrl);
+          URL.revokeObjectURL(objUrl);
         }
       };
       img.onerror = () => {
-        URL.revokeObjectURL(blobUrl);
-        setStatusMsg(`Parsed ${parsed.summary}`);
+        URL.revokeObjectURL(objUrl);
+        setStatusMsg(imported.errors[0] || `Could not decode "${file.name}"`);
       };
-      img.src = blobUrl;
+      img.src = objUrl;
+    };
+    reader.readAsArrayBuffer(file);
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    processUploadedFile(file, false);
+    e.target.value = '';
+  };
+
+  const handleQuickCharacterUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    processUploadedFile(file, true);
+    e.target.value = '';
+  };
+
+  const handleApplyFreeAsset = (entry: FreeAssetEntry, downloadGlb = false) => {
+    soundEngine.playSfx('settings_save');
+    const res = materializeFreeAsset(entry.id, traits);
+    if (downloadGlb && res.glbBytes) {
+      downloadBytes(`${entry.title.replace(/[^a-zA-Z0-9_-]+/g, '_')}.glb`, res.glbBytes, 'model/gltf-binary');
+      setStatusMsg(`Downloaded ${entry.sourcePack} .GLB (${res.glbBytes.byteLength}B)`);
       return;
     }
-
-    setUploadedSpriteUrl(null);
-    setStatusMsg(parsed.summary);
+    if (res.mesh3d) {
+      setMeshSpec(res.mesh3d);
+      if (entry.archetype !== 'character' && onApplyPropMesh) {
+        onApplyPropMesh(res.mesh3d);
+        setSubMode('mesh3d');
+        setStatusMsg(`Equipped 3D ${entry.sourcePack} prop "${entry.title}" (${res.mesh3d.triangles.length} tris)`);
+        return;
+      }
+    }
+    if (res.character) {
+      const equipped: GeneratedCharacterSpec = {
+        ...res.character,
+        hairStyle: res.character.hairStyle ?? traits.hairStyle,
+        skillStyle: traits.skillStyle,
+      };
+      setCharSpec(equipped);
+      setCharDim(equipped.dimension);
+      onApplyCharacter(equipped);
+      setSubMode('character');
+      setStatusMsg(`Equipped free ${entry.sourcePack} asset: ${entry.title}`);
+    }
   };
 
   const handleSaveToLibrary = () => {
@@ -555,7 +844,7 @@ export function EditorImageGenerator({
         traits,
         payload: meshSpec,
       });
-    } else if (subMode === 'upload' && uploadedAnalysis) {
+    } else if (uploadedAnalysis) {
       onSaveAsset({
         id,
         mediaKind: 'image',
@@ -567,32 +856,8 @@ export function EditorImageGenerator({
         traits,
         payload: uploadedAnalysis,
       });
-    } else if (universalAsset) {
-      onSaveAsset({
-        id,
-        mediaKind: 'image',
-        subKind: universalAsset.category === 'model3d' ? 'upload_glb' : 'upload_container',
-        title: universalAsset.fileName,
-        prompt: promptText,
-        seed,
-        createdAt: new Date().toISOString(),
-        traits,
-        payload: universalAsset,
-      });
-    } else {
-      onSaveAsset({
-        id,
-        mediaKind: 'image',
-        subKind: 'mesh3d',
-        title: meshSpec.title,
-        prompt: promptText,
-        seed: meshSpec.seed,
-        createdAt: new Date().toISOString(),
-        traits,
-        payload: meshSpec,
-      });
     }
-    setStatusMsg('Saved asset to Audiovisual Library');
+    setStatusMsg('Saved image asset to Audiovisual Library');
   };
 
   const handleExportIndexedBinary = () => {
@@ -668,14 +933,25 @@ export function EditorImageGenerator({
           })}
         </div>
 
-        <button
-          type="button"
-          onClick={() => regenerateCurrent()}
-          className="touch-btn inline-flex items-center gap-1.5 rounded-xl bg-(--accent) px-4 text-xs font-extrabold text-(--accent-ink)"
-        >
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>Generate Image</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={aiAssisting}
+            onClick={() => void handleAiBlueprintAssist()}
+            className="touch-btn inline-flex items-center gap-1.5 rounded-xl border border-(--border) bg-(--surface-2) px-3 text-xs font-bold text-(--text) hover:border-(--accent) disabled:opacity-50"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-sky-400" />
+            <span>{aiAssisting ? 'Assisting...' : 'AI Prompt Assist'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => regenerateCurrent()}
+            className="touch-btn inline-flex items-center gap-1.5 rounded-xl bg-(--accent) px-4 text-xs font-extrabold text-(--accent-ink)"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Generate Image</span>
+          </button>
+        </div>
       </div>
 
       {/* Preview & Controls Grid */}
@@ -748,69 +1024,24 @@ export function EditorImageGenerator({
                   height={260}
                   className="aspect-[480/260] w-full rounded-xl border border-(--border) bg-slate-950"
                 />
-              ) : universalAsset ? (
-                <div className="flex min-h-[210px] w-full flex-col justify-between rounded-xl border border-(--border) bg-slate-950 p-3.5 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-extrabold text-white">{universalAsset.fileName}</span>
-                    <span className="rounded-md border border-cyan-400/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-bold uppercase text-cyan-300">
-                      {universalAsset.category}
-                    </span>
-                  </div>
-                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-300">{universalAsset.summary}</p>
-                  <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 p-2 font-mono-num text-[10px] text-slate-300">
-                    <div>Size: {(universalAsset.sizeBytes / 1024).toFixed(1)} KB</div>
-                    <div>CRC32: {universalAsset.crc32}</div>
-                    {universalAsset.glbInfo && (
-                      <>
-                        <div>Vertices: {universalAsset.glbInfo.totalVertices}</div>
-                        <div>Triangles: {universalAsset.glbInfo.totalTriangles}</div>
-                      </>
-                    )}
-                    {universalAsset.archiveInfo && (
-                      <>
-                        <div>Entries: {universalAsset.archiveInfo.entryCount}</div>
-                        <div>Blocked Paths: {universalAsset.archiveInfo.rejectedUnsafePaths}</div>
-                      </>
-                    )}
-                    {universalAsset.engineInfo && (
-                      <>
-                        <div>Engine: {universalAsset.engineInfo.engineFamily}</div>
-                        <div>Entities: {universalAsset.engineInfo.entityCount}</div>
-                      </>
-                    )}
-                    {universalAsset.retroInfo && (
-                      <>
-                        <div>System: {universalAsset.retroInfo.systemName}</div>
-                        <div>Title: {universalAsset.retroInfo.title}</div>
-                      </>
-                    )}
-                    {universalAsset.batInfo && (
-                      <>
-                        <div>Lines: {universalAsset.batInfo.lineCount}</div>
-                        <div>Risk: {universalAsset.batInfo.overallRisk} (Read-only)</div>
-                      </>
-                    )}
-                  </div>
-                  {universalAsset.warnings.length > 0 && (
-                    <div className="mt-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">
-                      {universalAsset.warnings.join(' · ')}
-                    </div>
-                  )}
-                </div>
               ) : (
                 <div className="flex aspect-[480/260] w-full flex-col items-center justify-center rounded-xl border border-dashed border-(--border) bg-(--surface-2) p-4 text-center">
                   <ImagePlus className="h-8 w-8 text-(--muted)" />
-                  <div className="mt-2 text-xs font-bold text-(--text)">
-                    Universal Import: PNG / WEBP / SVG / GLB / Project / APK / ZIP / BAT / ISO ROM
-                  </div>
-                  <div className="mt-1 text-[11px] text-(--muted)">
-                    Upload file aset atau container untuk ekstraksi statis aman &amp; binding ke Open World Sandbox
-                  </div>
+                  <div className="mt-2 text-xs font-bold text-(--text)">Upload PNG / WEBP / SVG / GLB / STL / PLY / OBJ</div>
+                  <div className="mt-1 text-[11px] text-(--muted)">Auto-converts raster, vector, or 3D models into Itel A70 ready game assets</div>
+                </div>
+              )}
+              {imageHeaderInfo && (
+                <div className="rounded-xl border border-(--border) bg-(--surface-2) px-3 py-2 font-mono-num text-[11px] text-(--muted)">
+                  {imageHeaderInfo.note} {imageHeaderInfo.hasAlpha ? '· Alpha OK' : ''}
+                  {imageHeaderInfo.svgColors && imageHeaderInfo.svgColors.length > 0
+                    ? ` · Colors: ${imageHeaderInfo.svgColors.slice(0, 4).join(', ')}`
+                    : ''}
                 </div>
               )}
               <input
                 type="file"
-                accept=".png,.webp,.svg,.glb,.json,.tscn,.unity,.umap,.apk,.zip,.bat,.cmd,.iso,.nes,.sfc,.smc,.gba,.gb,.gbc,.gen,.md,image/png,image/webp,image/svg+xml,image/jpeg"
+                accept="image/*,.svg,.png,.webp,.jpg,.jpeg,.bmp,.glb,.gltf,.obj,.stl,.ply,.json"
                 onChange={handleFileUpload}
                 className="block w-full text-xs text-(--muted) file:mr-3 file:rounded-xl file:border-0 file:bg-(--surface-2) file:px-3 file:py-2 file:text-xs file:font-bold file:text-(--text)"
               />
@@ -820,65 +1051,49 @@ export function EditorImageGenerator({
           {/* Action Toolbar */}
           <div className="mt-3 flex flex-wrap items-center gap-2">
             {subMode === 'character' && (
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playSfx('ui_click');
-                  onApplyCharacter({ ...charSpec, hairStyle: traits.hairStyle, skillStyle: traits.skillStyle });
-                  setStatusMsg(`Equipped "${charSpec.name}" on gameplay hero`);
-                }}
-                className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
-              >
-                Apply to Game Hero
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playSfx('ui_click');
+                    onApplyCharacter({ ...charSpec, hairStyle: traits.hairStyle, skillStyle: traits.skillStyle });
+                    setStatusMsg(`Equipped "${charSpec.name}" on gameplay hero`);
+                  }}
+                  className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
+                >
+                  Apply to Game Hero
+                </button>
+                <label className="touch-btn inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-3 text-xs font-bold text-emerald-300 hover:border-emerald-400">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Upload Exact Image</span>
+                  <input
+                    type="file"
+                    accept="image/*,.svg,.png,.webp,.jpg,.jpeg,.bmp"
+                    onChange={handleQuickCharacterUpload}
+                    className="sr-only"
+                  />
+                </label>
+              </>
             )}
             {subMode === 'upload' && uploadedAnalysis && (
               <button
                 type="button"
                 onClick={() => {
-                  const char = imageAnalysisToCharacterSpec(uploadedAnalysis, charDim);
-                  onApplyCharacter({ ...char, hairStyle: traits.hairStyle, skillStyle: traits.skillStyle });
-                  setStatusMsg('Converted upload & applied to Game Hero');
+                  const char = imageAnalysisToCharacterSpec(uploadedAnalysis, charDim, {
+                    preserveOriginalGraphics: uploadPreserveOriginal,
+                  });
+                  const equipped = { ...char, hairStyle: traits.hairStyle, skillStyle: traits.skillStyle };
+                  setCharSpec(equipped);
+                  onApplyCharacter(equipped);
+                  setStatusMsg(
+                    uploadPreserveOriginal && uploadedAnalysis.originalImageDataUrl
+                      ? 'Equipped exact lossless image onto Game Hero (2D/3D ready)'
+                      : 'Converted stylized upload & applied to Game Hero'
+                  );
                 }}
                 className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
               >
                 Equip as Hero
-              </button>
-            )}
-            {subMode === 'upload' && universalAsset?.glbInfo?.primaryMesh && onBindSandboxAsset && (
-              <button
-                type="button"
-                onClick={() => {
-                  const mesh = universalAsset.glbInfo?.primaryMesh;
-                  if (!mesh) return;
-                  onBindSandboxAsset({
-                    id: universalAsset.id,
-                    name: universalAsset.fileName,
-                    kind: 'glb',
-                    mesh,
-                  });
-                  setStatusMsg(`Bound 3D GLB "${mesh.name}" ke Open World Sandbox`);
-                }}
-                className="touch-btn rounded-xl bg-cyan-500 px-3.5 text-xs font-extrabold text-slate-950"
-              >
-                Bind GLB to Sandbox
-              </button>
-            )}
-            {subMode === 'upload' && uploadedSpriteUrl && onBindSandboxAsset && (
-              <button
-                type="button"
-                onClick={() => {
-                  onBindSandboxAsset({
-                    id: universalAsset?.id ?? `sprite_${seed}`,
-                    name: universalAsset?.fileName ?? uploadedAnalysis?.title ?? 'custom_sprite.png',
-                    kind: 'sprite',
-                    dataUrl: uploadedSpriteUrl,
-                  });
-                  setStatusMsg('Bound custom sprite ke Open World Sandbox');
-                }}
-                className="touch-btn rounded-xl bg-cyan-500 px-3.5 text-xs font-extrabold text-slate-950"
-              >
-                Bind Sprite to Sandbox
               </button>
             )}
             <button
@@ -905,6 +1120,30 @@ export function EditorImageGenerator({
             </button>
             {subMode === 'mesh3d' && (
               <>
+                {onApplyPropMesh && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playSfx('settings_save');
+                      onApplyPropMesh(meshSpec);
+                      setStatusMsg(`Equipped 3D model "${meshSpec.title}" inside Three.js gameplay world`);
+                    }}
+                    className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
+                  >
+                    Equip 3D Mesh in World
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const glb = buildGlbBinary(meshSpec);
+                    downloadBytes(`${meshSpec.title.replace(/\s+/g, '_')}.glb`, glb, 'model/gltf-binary');
+                    setStatusMsg(`Exported binary .glb (${glb.length} bytes · glTF 2.0)`);
+                  }}
+                  className="touch-btn rounded-xl border border-(--border) bg-(--surface-2) px-3 text-xs font-bold text-(--accent)"
+                >
+                  GLB Binary
+                </button>
                 <button
                   type="button"
                   onClick={() => downloadText(`${meshSpec.title.replace(/\s+/g, '_')}.obj`, meshSpec.objText, 'text/plain')}
@@ -1169,8 +1408,33 @@ export function EditorImageGenerator({
 
           {subMode === 'upload' && (
             <div className="space-y-2.5">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUploadPreserveOriginal(true)}
+                  className={`touch-btn rounded-xl border text-xs font-bold ${
+                    uploadPreserveOriginal
+                      ? 'border-emerald-400 bg-emerald-500/15 text-emerald-300'
+                      : 'border-(--border) bg-(--surface-2) text-(--muted)'
+                  }`}
+                >
+                  Exact Original
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUploadPreserveOriginal(false)}
+                  className={`touch-btn rounded-xl border text-xs font-bold ${
+                    !uploadPreserveOriginal
+                      ? 'border-(--accent) bg-(--accent)/15 text-(--accent)'
+                      : 'border-(--border) bg-(--surface-2) text-(--muted)'
+                  }`}
+                >
+                  Stylized Pixel
+                </button>
+              </div>
+
               <label className="block space-y-1">
-                <span className="text-[11px] font-bold text-(--muted)">Quantized Resolution</span>
+                <span className="text-[11px] font-bold text-(--muted)">Quantized Resolution (3D/Stylized)</span>
                 <select
                   value={uploadRes}
                   onChange={(e) => setUploadRes(Number(e.target.value) as 16 | 24 | 32)}
@@ -1203,6 +1467,56 @@ export function EditorImageGenerator({
                 </button>
               </div>
 
+              {uploadFullSheetRgba && (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-bold text-(--muted)">Sprite-Sheet Grid Slicer</span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        { label: '1x1', c: 1, r: 1 },
+                        { label: '2x2', c: 2, r: 2 },
+                        { label: '4x1', c: 4, r: 1 },
+                        { label: '4x2', c: 4, r: 2 },
+                      ] as const
+                    ).map((g) => (
+                      <button
+                        key={g.label}
+                        type="button"
+                        onClick={() => applySliceGrid(g.c, g.r)}
+                        className={`touch-btn rounded-xl border text-xs font-bold ${
+                          sliceGrid.cols === g.c && sliceGrid.rows === g.r
+                            ? 'border-(--accent) bg-(--accent)/15 text-(--accent)'
+                            : 'border-(--border) bg-(--surface-2) text-(--text)'
+                        }`}
+                      >
+                        {g.label}
+                      </button>
+                    ))}
+                  </div>
+                  {sliceResult && sliceResult.frames.length > 1 && (
+                    <div className="flex flex-wrap gap-1 pt-1">
+                      {sliceResult.frames.map((fr, idx) => (
+                        <button
+                          key={fr.title}
+                          type="button"
+                          onClick={() => {
+                            setActiveSliceIdx(idx);
+                            setUploadedAnalysis(fr);
+                          }}
+                          className={`rounded-lg border px-2 py-1 text-[10px] font-bold ${
+                            activeSliceIdx === idx
+                              ? 'border-(--accent) bg-(--accent) text-(--accent-ink)'
+                              : 'border-(--border) bg-(--surface-2) text-(--text)'
+                          }`}
+                        >
+                          F{idx + 1}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {uploadedAnalysis && (
                 <button
                   type="button"
@@ -1223,6 +1537,94 @@ export function EditorImageGenerator({
               )}
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Free Ready-to-Use CC0 Asset Library (Kenney / Quaternius / KayKit / Mixamo / OpenGameArt) */}
+      <div className="rounded-2xl border border-(--border) bg-(--surface) p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-(--text)">
+              Free Ready-to-Use Game Assets (CC0 Library)
+            </h3>
+            <p className="text-[11px] text-(--muted)">
+              Offline-safe Pixel Sprites, Lossless 2D SVG Portraits, &amp; 7.5-Head Humanoid 3D .GLB rigs ({FREE_ASSET_CATALOG.length} packs)
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: '3d_glb', label: '3D GLB' },
+                { id: '2d_art', label: '2D SVG' },
+                { id: 'pixel', label: 'Pixel' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFreeFilter(tab.id)}
+                className={`touch-btn rounded-xl border px-3 text-xs font-bold ${
+                  freeFilter === tab.id
+                    ? 'border-(--accent) bg-(--accent) text-(--accent-ink)'
+                    : 'border-(--border) bg-(--surface-2) text-(--text)'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {filterFreeAssets(freeFilter).map((entry) => (
+            <div
+              key={entry.id}
+              className="flex flex-col justify-between gap-2 rounded-xl border border-(--border) bg-(--surface-2) p-3"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-(--accent)">
+                    {entry.sourcePack} · {entry.license}
+                  </span>
+                  <span className="font-mono-num text-[10px] text-(--muted)">
+                    {entry.category === '3d_glb' ? `~${entry.triEstimate} tris` : entry.dimension}
+                  </span>
+                </div>
+                <div className="mt-1 text-xs font-extrabold text-(--text)">{entry.title}</div>
+                <p className="mt-0.5 text-[11px] leading-snug text-(--muted)">{entry.summary}</p>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-1">
+                  {entry.palette.slice(0, 4).map((hex, i) => (
+                    <span
+                      key={`${entry.id}_${i}`}
+                      className="inline-block h-3 w-3 rounded-sm border border-white/20"
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {entry.category === '3d_glb' && (
+                    <button
+                      type="button"
+                      onClick={() => handleApplyFreeAsset(entry, true)}
+                      className="rounded-lg border border-(--border) bg-(--surface) px-2.5 py-1.5 text-[11px] font-bold text-(--text) hover:border-(--accent)"
+                    >
+                      GLB
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleApplyFreeAsset(entry, false)}
+                    className="rounded-lg bg-emerald-500 px-2.5 py-1.5 text-[11px] font-extrabold text-slate-950"
+                  >
+                    Use in Game
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       </div>
     </div>

@@ -308,7 +308,11 @@ export function drawBowoCharacter(
             : 0;
   ctx.translate(0, bob);
 
-  if (opts.customChar?.customUploadAvatar && opts.customChar.spriteGrid.length > 0) {
+  if (
+    opts.customChar?.customUploadAvatar &&
+    ((opts.customChar.preserveOriginalGraphics && Boolean(opts.customChar.originalImageDataUrl)) ||
+      opts.customChar.spriteGrid.length > 0)
+  ) {
     drawUploadedPixelCrest(ctx, size * 1.25, opts.customChar, m);
     drawAuraAccessoryLayer(ctx, size, opts.time, m);
     ctx.restore();

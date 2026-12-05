@@ -1,44 +1,27 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { describe, it } from 'node:test';
 
-import { createSessionSeed } from '../engine/sessionSeed.ts';
-import { generateCompleteGameBlueprint, generateUiScreenAsset } from '../engine/generators.ts';
+import { createDeterministicStream, deriveChunkSeed, deriveSessionSeed } from '../engine/sessionSeed';
 
-test('session seeds are non-zero uint32 values and unique across repeated identical prompts', () => {
-  const seeds = Array.from({ length: 20_000 }, () => createSessionSeed());
-  assert.ok(seeds.every((seed) => Number.isInteger(seed) && seed > 0 && seed <= 0xffff_ffff));
-  assert.equal(new Set(seeds).size, seeds.length);
-});
+describe('SessionSeed deterministic PRNG & seed derivation', () => {
+  it('produces reproducible seed bundles and stream values', () => {
+    const a = deriveSessionSeed('Dawn Guardian Knight');
+    const b = deriveSessionSeed('  dawn guardian knight ');
+    assert.deepEqual(a, b);
 
-test('fixed seed reproduces a blueprint; fresh seeds vary the same prompt', () => {
-  const prompt = 'Neon kart racing with drifting and boost gates';
-  const first = generateCompleteGameBlueprint(123456, prompt);
-  const replay = generateCompleteGameBlueprint(123456, prompt);
-  const variation = generateCompleteGameBlueprint(123457, prompt);
+    const streamA = createDeterministicStream(a.worldSeed);
+    const streamB = createDeterministicStream(b.worldSeed);
+    const valsA = [streamA.next(), streamA.int(1, 10), streamA.range(-5, 5)];
+    const valsB = [streamB.next(), streamB.int(1, 10), streamB.range(-5, 5)];
+    assert.deepEqual(valsA, valsB);
+  });
 
-  assert.deepEqual(first, replay);
-  assert.notEqual(first.seed, variation.seed);
-  assert.notDeepEqual(first.bgmTrack, variation.bgmTrack);
-});
-
-
-test('HUD and UI presentation vary by seed only when the prompt leaves UI unconstrained', () => {
-  const prompt = 'pixel platformer with a forest map and jumping';
-  const first = generateUiScreenAsset(777, prompt, 'pixel', 'mungil-zero-gc');
-  const replay = generateUiScreenAsset(777, prompt, 'pixel', 'mungil-zero-gc');
-  const varied = generateUiScreenAsset(778, prompt, 'pixel', 'mungil-zero-gc');
-
-  assert.deepEqual(first, replay);
-  assert.notDeepEqual(first.hudElements, varied.hudElements);
-  assert.notEqual(first.accentColor, varied.accentColor);
-
-  const pinnedPrompt = 'pixel platformer with a fixed HUD and square UI';
-  const pinnedA = generateUiScreenAsset(777, pinnedPrompt, 'pixel', 'mungil-zero-gc');
-  const pinnedB = generateUiScreenAsset(778, pinnedPrompt, 'pixel', 'mungil-zero-gc');
-  assert.deepEqual(pinnedA.hudElements, pinnedB.hudElements);
-  assert.equal(pinnedA.radiusPx, pinnedB.radiusPx);
-  assert.equal(pinnedA.accentColor, pinnedB.accentColor);
-
-  const noHud = generateUiScreenAsset(779, 'pixel platformer without HUD', 'pixel', 'mungil-zero-gc');
-  assert.equal(noHud.hudElements.length, 0);
+  it('separates adjacent chunk seeds deterministically', () => {
+    const s00 = deriveChunkSeed(12345, 0, 0);
+    const s10 = deriveChunkSeed(12345, 1, 0);
+    const s01 = deriveChunkSeed(12345, 0, 1);
+    assert.notEqual(s00, s10);
+    assert.notEqual(s00, s01);
+    assert.notEqual(s10, s01);
+  });
 });

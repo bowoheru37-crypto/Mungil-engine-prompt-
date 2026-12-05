@@ -34,18 +34,10 @@ All binary containers use **Little-Endian (LE)** byte ordering and canonical 32-
 
 ---
 
-## 3. 16-Bit Bytecode VM, Two-Pass ASM & Disassembler (`src/engine/bytecode.ts`)
+## 3. 16-Bit Bytecode VM (`src/engine/bytecode.ts`)
 
 - Instruction format: 16-bit word with `bits 15..10 = 6-bit opcode` (`SAY`, `CHOICE`, `SET`, `ADD`, `CMP`, `JMP`, `JZ`, `SPAWN`, `PLAY`, `WAIT`, `END`) and `bits 9..0 = 10-bit operand`.
 - Execution: Runs inside fixed `Int32Array(16)` registers with a configurable `maxSteps` guard (`256` default) to prevent infinite loops or ANRs.
-- Two-Pass Label Assembler (`assembleMungilAsm`), Bitfield Disassembler (`disassembleBytecode`), and `formatHexDump` enable live interactive editing and inspection inside **Editor -> Binary & Safe**.
-
-### Static Universal Container & Format Parsers (`src/engine/universalAssetImporter.ts`)
-- Client-side read-only parsers extract headers, metadata, geometry, and asset catalogs **without executing untrusted code**:
-  - **Images:** PNG `IHDR`, WEBP `RIFF/VP8X`, and strictly sanitized SVG (`sanitizeSvgMarkup` removes `<script>`, `<foreignObject>`, event attributes, and `javascript:` URIs before Canvas rendering).
-  - **3D Models:** `.glb` glTF 2.0 `JSON` + `BIN` extractor normalizes primary vertex positions/normals/indices into Three.js `BufferGeometry`.
-  - **Audio / Video:** `OGG` (`OggS`), `MP3` (`ID3`/frame sync), `WEBM` (`EBML`) container inspection.
-  - **Packages & Scripts (Static Quarantine):** `.apk` & `.zip` EOCD/central-directory TOC bounded at `256` entries / `16 MB` with `../` traversal blocking; `.bat`/`.cmd` line risk classifier (`executionBlocked: true`); and `.iso` (`ISO-9660`) + retro console ROMs (`.nes` iNES + 2bpp CHR tile preview, `.sfc`, `.gba`, `.gb`/`.gbc`, `.gen`/`.md`).
 
 ---
 

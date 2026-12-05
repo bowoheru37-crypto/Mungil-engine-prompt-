@@ -1,24 +1,16 @@
-import { lazy, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-const LandingPage = lazy(() => import('./components/LandingPage').then((module) => ({ default: module.LandingPage })));
+import { GameShell } from './components/GameShell';
+import { LandingPage } from './components/LandingPage';
 import { LoadingScreen } from './components/LoadingScreen';
 import { OfflineToast } from './components/OfflineToast';
-const StudioWorkspace = lazy(() => import('./components/StudioWorkspace').then((module) => ({ default: module.StudioWorkspace })));
-const LazyGameShell = lazy(() => import('./components/GameShell').then((module) => ({ default: module.GameShell })));
+import { StudioWorkspace } from './components/StudioWorkspace';
 import { DEFAULT_STYLE_OVERRIDES } from './engine/artStyles';
 import { soundEngine } from './engine/audio';
-import { MungilEngineApi } from './engine/bytecode';
+import { compileBytecode, MungilEngineApi, runBytecodeVm } from './engine/bytecode';
 import { GENRE_TEMPLATES } from './engine/catalogs';
 import { createDeviceProfile } from './engine/deviceProfiler';
-import { createSessionSeed } from './engine/sessionSeed';
-import {
-  attachCustomAssetToSandbox,
-  createOpenWorldSandbox,
-  resolveDimensionFromGenre,
-  type OpenWorldSandboxState,
-  type SandboxCustomAssetSlot,
-  type SandboxDimension,
-} from './engine/openWorldSandbox';
+import { forgeCompleteGamePackage } from './engine/gameForgePipeline';
 import {
   createLevelWorld,
   extractWorldSaveProgress,
@@ -26,6 +18,8 @@ import {
   toHudSnapshot,
   type GameWorld,
 } from './engine/gameSimulation';
+import { generateCharacter, generateMusicTrack } from './engine/generators';
+import { FANTASY_VFX_SHADER_PRESETS } from './engine/mediaProcessors';
 import {
   buildSavePayload,
   deleteSlotLocal,
@@ -55,12 +49,17 @@ import type {
   AudioSettingsConfig,
   AudiovisualAssetItem,
   Camera3DPresetId,
+  CustomFeatureModuleResult,
   DeviceTierId,
+  DirectorCreativePlan,
   EditorGeneratorTab,
+  EventSheetRule,
+  FantasyVfxShaderSpec,
   GameShellState,
   GeneratedCharacterSpec,
   GeneratedGameBlueprintSpec,
   GeneratedGddPlan,
+  GeneratedMesh3DSpec,
   GeneratedTrackSpec,
   GenreTemplate,
   HudSnapshot,
@@ -98,7 +97,12 @@ export default function App() {
   const [activeEditorGen, setActiveEditorGen] = useState<EditorGeneratorTab>('image');
 
   const [customCharacter, setCustomCharacter] = useState<GeneratedCharacterSpec | null>(null);
+  const [customPropMesh, setCustomPropMesh] = useState<GeneratedMesh3DSpec | null>(null);
   const [customBgmTrack, setCustomBgmTrack] = useState<GeneratedTrackSpec | null>(null);
+  const [activeVfxShader, setActiveVfxShader] = useState<FantasyVfxShaderSpec>(() => FANTASY_VFX_SHADER_PRESETS[0]);
+  const [dubbingEnabled, setDubbingEnabled] = useState(false);
+  const [activeDirectorPlan, setActiveDirectorPlan] = useState<DirectorCreativePlan | null>(null);
+  const [extraRules, setExtraRules] = useState<EventSheetRule[]>([]);
   const [audiovisualLibrary, setAudiovisualLibrary] = useState<AudiovisualAssetItem[]>([]);
   const [activeGdd, setActiveGdd] = useState<GeneratedGddPlan | null>(null);
   const [activeBlueprint, setActiveBlueprint] = useState<GeneratedGameBlueprintSpec | null>(null);
@@ -124,10 +128,6 @@ export default function App() {
   const [practiceMode] = useState(false);
   const [physicsDebug, setPhysicsDebug] = useState(false);
   const [activeGenreId, setActiveGenreId] = useState<string>('platformer');
-  const [sandboxDimension, setSandboxDimension] = useState<SandboxDimension>('3d');
-  const sandboxRef = useRef<OpenWorldSandboxState>(
-    createOpenWorldSandbox({ seed: 2026, dimension: '3d', styleId: DEFAULT_PROMPT_TRAITS.artStyleId, weather: 'Cerah' })
-  );
   const [aiMode, setAiMode] = useState<AiPlayMode>('off');
   const [cameraPreset, setCameraPreset] = useState<Camera3DPresetId>('follow_3_4');
   const [hybridMode, setHybridMode] = useState<HybridRender5Mode>('hybrid_2_5d_billboard');
@@ -289,22 +289,6 @@ export default function App() {
         setTraits((prev) => ({ ...prev, artStyleId: genre.defaultStyle }));
         setSpeedMul(genre.speedMul);
         setGravityMul(genre.gravityMul);
-        if (genre.id.startsWith('open_world_')) {
-          const nextDim = resolveDimensionFromGenre(genre.id);
-          setSandboxDimension(nextDim);
-          const prevCustom = sandboxRef.current.customAssets;
-          const prevActiveCustom = sandboxRef.current.activeCustomAssetId;
-          const fresh = createOpenWorldSandbox({
-            seed: createSessionSeed(),
-            prompt: promptText,
-            dimension: nextDim,
-            styleId: genre.defaultStyle,
-            weather,
-          });
-          fresh.customAssets = prevCustom;
-          fresh.activeCustomAssetId = prevActiveCustom;
-          sandboxRef.current = fresh;
-        }
       }
       setActiveLevel(targetLevel);
       const nextWorld = createLevelWorld(targetLevel, undefined, targetGenreId);
@@ -325,45 +309,29 @@ export default function App() {
       soundEngine.setMuted(muted);
       soundEngine.startTracker(targetLevel);
     },
-    [activeGenreId, activeLevel, aiMode, deviceProfile.dynamicScale, deviceProfile.powerSaveActive, deviceProfile.targetFps, muted, promptText, weather]
+    [activeGenreId, activeLevel, aiMode, deviceProfile.dynamicScale, deviceProfile.powerSaveActive, deviceProfile.targetFps, muted]
   );
-
-  const launchOpenWorldSandbox = useCallback(
-    (dim: SandboxDimension) => {
-      const genreId = dim === '2d' ? 'open_world_2d' : dim === '2.5d' ? 'open_world_2_5d' : 'open_world_3d';
-      const found = GENRE_TEMPLATES.find((g) => g.id === genreId);
-      if (found) {
-        launchGame(1, found);
-      }
-    },
-    [launchGame]
-  );
-
-  const handleBindSandboxAsset = useCallback((slot: SandboxCustomAssetSlot) => {
-    attachCustomAssetToSandbox(sandboxRef.current, slot);
-  }, []);
 
   /**
    * Executes the Prompt -> Reference Search -> GDD -> Auto-Optimization -> Loading Screen ('generating') -> Gameplay ('playing') flow,
    * forging cohesive Image, Music, Video, and World blueprint artifacts in one unified pass and saving into Pustaka User.
    */
-  const startPromptGeneration = useCallback(async () => {
+  const startPromptGeneration = useCallback(() => {
     if (genTimerRef.current !== null) {
       window.clearTimeout(genTimerRef.current);
       genTimerRef.current = null;
     }
 
-    setShellState('generating');
-    const [{ forgeCompleteGamePackage }, { generateCharacter, generateMusicTrack }] = await Promise.all([
-      import('./engine/gameForgePipeline'),
-      import('./engine/generators'),
-    ]);
-    const seed = createSessionSeed();
+    const seed =
+      Math.abs(((Date.now() * 2654435761) ^ Math.floor(Math.random() * 0xffffffff)) % 99999) + 101;
     const forged = forgeCompleteGamePackage(seed, promptText, traits);
     const bp = forged.blueprint;
 
     setActiveBlueprint(bp);
     setActiveGdd(forged.gdd);
+    setActiveDirectorPlan(forged.directorPlan);
+    setActiveVfxShader(forged.directorPlan.vfxShader);
+    setDubbingEnabled(forged.directorPlan.dubbingRequired);
     setGameName(bp.title);
     setActiveGenreId(bp.genreId);
     setRenderMode(bp.renderMode);
@@ -375,22 +343,6 @@ export default function App() {
     setGravityMul(bp.gravityMul);
     setWeather(forged.specV2.weather);
     setActiveLevel(1);
-    if (bp.genreId.startsWith('open_world_')) {
-      const nextDim = resolveDimensionFromGenre(bp.genreId);
-      setSandboxDimension(nextDim);
-      const prevCustom = sandboxRef.current.customAssets;
-      const prevActiveCustom = sandboxRef.current.activeCustomAssetId;
-      const freshSandbox = createOpenWorldSandbox({
-        seed: bp.seed,
-        prompt: promptText,
-        dimension: nextDim,
-        styleId: bp.styleId,
-        weather: forged.specV2.weather,
-      });
-      freshSandbox.customAssets = prevCustom;
-      freshSandbox.activeCustomAssetId = prevActiveCustom;
-      sandboxRef.current = freshSandbox;
-    }
 
     const hero = generateCharacter(
       bp.seed,
@@ -482,12 +434,16 @@ export default function App() {
       traits,
       blueprint: bp,
       gdd: forged.gdd,
+      directorPlan: forged.directorPlan,
     };
     setActivePublishedId(entryId);
     setUserGameLibrary(saveGameToUserLibrary(newEntry));
 
     const nextWorld = createLevelWorld(1, undefined, bp.genreId);
-    nextWorld.dialogue = `${bp.title}: ${bp.levelQuests[0]?.objective ?? 'Collect Shards!'}`;
+    nextWorld.dialogue =
+      forged.directorPlan.dubbingRequired && forged.directorPlan.dubbingLines[0]
+        ? `${forged.directorPlan.dubbingLines[0].speaker}: ${forged.directorPlan.dubbingLines[0].text}`
+        : `${bp.title}: ${bp.levelQuests[0]?.objective ?? 'Collect Shards!'}`;
     worldRef.current = nextWorld;
     setHud(
       toHudSnapshot(nextWorld, {
@@ -506,12 +462,14 @@ export default function App() {
       setShellState('playing');
       soundEngine.setMuted(muted);
       soundEngine.startTracker(1);
+      if (forged.directorPlan.dubbingRequired) {
+        soundEngine.playUploadedDubbing();
+      }
     }, 980);
   }, [deviceProfile.dynamicScale, deviceProfile.powerSaveActive, deviceProfile.targetFps, muted, promptText, traits]);
 
   const handleLaunchPublishedGame = useCallback(
-    async (entry: PublishedGameEntry) => {
-      const { generateCharacter, generateMusicTrack } = await import('./engine/generators');
+    (entry: PublishedGameEntry) => {
       const bp = entry.blueprint;
       setActivePublishedId(entry.id);
       setActiveBlueprint(bp);
@@ -567,14 +525,13 @@ export default function App() {
   );
 
   const handlePublishToPublic = useCallback(
-    async (entryOverride?: PublishedGameEntry) => {
+    (entryOverride?: PublishedGameEntry) => {
       let target = entryOverride;
       if (!target) {
         if (activePublishedId) {
           target = userGameLibrary.find((g) => g.id === activePublishedId);
         }
         if (!target) {
-          const { forgeCompleteGamePackage } = await import('./engine/gameForgePipeline');
           const forged = forgeCompleteGamePackage(activeBlueprint?.seed ?? 7070, promptText, traits);
           target = {
             id: activePublishedId ?? `game_${forged.blueprint.seed}`,
@@ -680,8 +637,34 @@ export default function App() {
     soundEngine.setPreferredCustomTrack(track);
   }, []);
 
+  const handleSelectGenre = useCallback((genre: GenreTemplate) => {
+    setActiveGenreId(genre.id);
+    setRenderMode(genre.renderMode);
+    setPhysicsMode(genre.physicsMode);
+    setSpeedMul(genre.speedMul);
+    setGravityMul(genre.gravityMul);
+    setTraits((prev) => ({ ...prev, artStyleId: genre.defaultStyle }));
+  }, []);
+
+  const handleApplyCustomModule = useCallback(
+    (mod: CustomFeatureModuleResult, rules: EventSheetRule[]) => {
+      setSpeedMul((s) => Number(Math.max(0.5, Math.min(2.0, s + mod.speedMulDelta)).toFixed(2)));
+      setGravityMul((g) => Number(Math.max(0.0, Math.min(1.8, g + mod.gravityMulDelta)).toFixed(2)));
+      if (mod.dubbingEnabled) setDubbingEnabled(true);
+      setExtraRules((prev) => [...rules, ...prev].slice(0, 16));
+      if (mod.bytecodeScript) {
+        const compiled = compileBytecode(mod.bytecodeScript);
+        if (compiled.errors.length === 0) {
+          runBytecodeVm(compiled.instructions);
+        }
+      }
+    },
+    []
+  );
+
   void analytics;
   void deleteSlotLocal;
+  void extraRules;
 
   let screenNode: ReactNode;
 
@@ -710,7 +693,6 @@ export default function App() {
         }}
         onGenerateGame={startPromptGeneration}
         onStartPlay={() => launchGame(activeLevel)}
-        onLaunchOpenWorld={launchOpenWorldSandbox}
         onOpenEditor={(tab) => {
           setActiveEditorGen(tab ?? 'image');
           setShellState('studio');
@@ -730,6 +712,7 @@ export default function App() {
         gameTitle={gameName}
         traits={traits}
         gdd={activeGdd}
+        directorPlan={activeDirectorPlan}
         onCancel={() => {
           if (genTimerRef.current !== null) {
             window.clearTimeout(genTimerRef.current);
@@ -740,7 +723,7 @@ export default function App() {
       />
     );
   } else if (shellState === 'studio') {
-    // Screen 4: 3-Generator Editor ('studio')
+    // Screen 4: Manual Wizard + 3-Generator Editor ('studio')
     screenNode = (
       <StudioWorkspace
         activeGenTab={activeEditorGen}
@@ -781,9 +764,19 @@ export default function App() {
         aiMode={aiMode}
         setAiMode={setAiMode}
         activeGdd={activeGdd}
+        activeGenreId={activeGenreId}
+        onSelectGenre={handleSelectGenre}
+        speedMul={speedMul}
+        setSpeedMul={setSpeedMul}
+        gravityMul={gravityMul}
+        setGravityMul={setGravityMul}
+        onApplyPropMesh={setCustomPropMesh}
+        activeVfxShader={activeVfxShader}
+        onSelectVfxShader={setActiveVfxShader}
+        dubbingEnabled={dubbingEnabled}
+        setDubbingEnabled={setDubbingEnabled}
+        onApplyCustomModule={handleApplyCustomModule}
         onPublishToPublic={() => handlePublishToPublic()}
-        sandboxRef={sandboxRef}
-        onBindSandboxAsset={handleBindSandboxAsset}
         onBackToLanding={() => {
           soundEngine.stopTracker();
           setShellState('landing');
@@ -794,7 +787,7 @@ export default function App() {
   } else {
     // Screen 3: Playable Gameplay Viewport ('playing' / 'paused' / 'victory' / 'gameover' / 'title')
     screenNode = (
-      <LazyGameShell
+      <GameShell
         shellState={shellState}
         setShellState={setShellState}
         activeLevel={activeLevel}
@@ -812,12 +805,6 @@ export default function App() {
         physicsDebug={physicsDebug}
         setPhysicsDebug={setPhysicsDebug}
         activeGenreId={activeGenreId}
-        sandboxRef={sandboxRef}
-        sandboxDimension={sandboxDimension}
-        onChangeSandboxDimension={(dim) => {
-          setSandboxDimension(dim);
-          setActiveGenreId(dim === '2d' ? 'open_world_2d' : dim === '2.5d' ? 'open_world_2_5d' : 'open_world_3d');
-        }}
         aiMode={aiMode}
         setAiMode={setAiMode}
         perspectiveConnector={traits.cameraPerspective as PerspectiveConnectorId}
@@ -866,6 +853,8 @@ export default function App() {
           setShellState('landing');
         }}
         customCharacter={customCharacter}
+        customPropMesh={customPropMesh}
+        activeVfxShader={activeVfxShader}
         activeGdd={activeGdd}
         onPublishToPublic={() => handlePublishToPublic()}
         onRecordAnalytics={recordAnalytics}
@@ -881,9 +870,7 @@ export default function App() {
 
   return (
     <>
-      <Suspense fallback={<div role="status" className="flex min-h-screen items-center justify-center bg-[#0B1221] px-4 text-sm text-slate-300">Loading game workspace…</div>}>
-        {screenNode}
-      </Suspense>
+      {screenNode}
       <OfflineToast isOnline={isOnline} lang={lang} shellState={shellState} />
     </>
   );

@@ -1,892 +1,810 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import {
-  harvestOrInteractNearest,
-  placeSandboxProp,
-  removeNearestProp,
-  sampleTerrainHeight,
-  stepOpenWorldSandbox,
-  type OpenWorldSandboxState,
-  type SandboxProp,
-} from '../engine/openWorldSandbox';
-import type { PromptGenerationTraits } from '../engine/types';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+
 import { getStyleSpec } from '../engine/artStyles';
-import { soundEngine } from '../engine/audio';
+import { getWorldLevelDef, type GameWorld } from '../engine/gameSimulation';
+import {
+  animateHumanoidRig,
+  buildRealisticHumanoidGroup,
+  buildUploadedCharacter3DGroup,
+} from '../engine/humanoid3d';
+import { generateWorldChunk, simCoordsTo3D, WORLD_PX_TO_METERS, type WorldBiomeKind } from '../engine/openWorldSandbox';
+import type {
+  AiPlayMode,
+  ArtStyleId,
+  Camera3DPresetId,
+  DeviceProfile,
+  FantasyVfxShaderSpec,
+  GeneratedCharacterSpec,
+  GeneratedMesh3DSpec,
+  GameShellState,
+  StyleOverrides,
+  WeatherKind,
+} from '../engine/types';
 
-export interface OpenWorldHudSnapshot {
-  x: number;
-  y: number;
-  z: number;
-  biome: string;
-  wood: number;
-  stone: number;
-  crystal: number;
-  score: number;
-  propCount: number;
-  npcCount: number;
-  timeOfDay: number;
-  statusMessage: string;
-  rendererLabel: string;
+export interface OpenWorld3DCanvasProps {
+  worldRefExternal: React.MutableRefObject<GameWorld | null>;
+  shellState: GameShellState;
+  styleId: ArtStyleId;
+  customPalettes: Partial<Record<ArtStyleId, string[]>>;
+  styleOverrides: StyleOverrides;
+  cameraPreset: Camera3DPresetId;
+  weather: WeatherKind;
+  deviceProfile: DeviceProfile;
+  customCharacter?: GeneratedCharacterSpec | null;
+  customPropMesh?: GeneratedMesh3DSpec | null;
+  vfxShader?: FantasyVfxShaderSpec | null;
+  aiMode?: AiPlayMode;
+  reduceShake?: boolean;
+  onWebGlStatus?: (active: boolean) => void;
 }
 
-interface Props {
-  sandboxRef: React.MutableRefObject<OpenWorldSandboxState>;
-  traits: PromptGenerationTraits;
-  mobileInputRef: React.MutableRefObject<{ moveX: number; moveZ: number; jump: boolean; sprint: boolean }>;
-  commandQueueRef: React.MutableRefObject<Array<'build' | 'harvest' | 'remove'>>;
-  paused: boolean;
-  onHudSnapshot: (snap: OpenWorldHudSnapshot) => void;
-}
-
-function detectSoftwareWebGL(): boolean {
-  try {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
-    if (!gl) return true;
-    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-    const rendererStr = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '') : '';
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(rendererStr);
-  } catch {
-    return true;
+function disposeMaterialAndTextures(m: THREE.Material): void {
+  const std = m as THREE.MeshStandardMaterial;
+  if (std.map) {
+    std.map.dispose();
   }
-}
-
-function createProceduralGroundTexture(primaryHex: string, accentHex: string): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = primaryHex;
-  ctx.fillRect(0, 0, 256, 256);
-
-  // Organic grass/stone speckle
-  for (let i = 0; i < 420; i++) {
-    const x = (i * 73) % 256;
-    const y = (i * 137) % 256;
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.09)';
-    ctx.fillRect(x, y, 3, 3);
+  if (std.emissiveMap) {
+    std.emissiveMap.dispose();
   }
-
-  // Subtle CAD reference grid lines
-  ctx.strokeStyle = `${accentHex}38`;
-  ctx.lineWidth = 1;
-  for (let g = 0; g <= 256; g += 32) {
-    ctx.beginPath();
-    ctx.moveTo(g, 0);
-    ctx.lineTo(g, 256);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(0, g);
-    ctx.lineTo(256, g);
-    ctx.stroke();
-  }
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(24, 24);
-  return tex;
+  m.dispose();
 }
 
-function buildHeroGroup(traits: PromptGenerationTraits, primaryHex: string, accentHex: string, skinHex: string): {
-  root: THREE.Group;
-  leftLeg: THREE.Mesh;
-  rightLeg: THREE.Mesh;
-  weaponArm: THREE.Group;
-} {
-  const root = new THREE.Group();
-  const cloakMat = new THREE.MeshStandardMaterial({ color: primaryHex, roughness: 0.72, metalness: 0.1 });
-  const armorMat = new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.25, metalness: 0.65 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.62, metalness: 0.05 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.55, metalness: 0.15 });
-
-  // Soft contact shadow disc (flush y=0.02)
-  const shadowMat = new THREE.MeshBasicMaterial({
-    color: 0x000000,
-    transparent: true,
-    opacity: 0.36,
-    depthWrite: false,
-  });
-  const shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(0.62, 20), shadowMat);
-  shadowDisc.rotation.x = -Math.PI / 2;
-  shadowDisc.position.y = 0.02;
-  root.add(shadowDisc);
-
-  // Legs (pivoted at hip)
-  const legGeo = new THREE.BoxGeometry(0.24, 0.55, 0.24);
-  const leftLeg = new THREE.Mesh(legGeo, armorMat);
-  leftLeg.position.set(-0.18, 0.28, 0);
-  leftLeg.castShadow = true;
-  root.add(leftLeg);
-
-  const rightLeg = new THREE.Mesh(legGeo, armorMat);
-  rightLeg.position.set(0.18, 0.28, 0);
-  rightLeg.castShadow = true;
-  root.add(rightLeg);
-
-  // Torso cloak
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.38, 0.78, 10), cloakMat);
-  torso.position.y = 0.92;
-  torso.castShadow = true;
-  root.add(torso);
-
-  // Shoulder pauldrons (metallic accent contrast >= 0.35 roughness delta)
-  const chestPlate = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.2, 0.36), armorMat);
-  chestPlate.position.y = 1.24;
-  root.add(chestPlate);
-
-  // Head + Visor
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.27, 14, 12), skinMat);
-  head.position.y = 1.58;
-  head.castShadow = true;
-  root.add(head);
-
-  const hairCrown = new THREE.Mesh(
-    traits.hairStyle === 'twin_tails'
-      ? new THREE.OctahedronGeometry(0.32, 0)
-      : traits.hairStyle === 'hooded_crown'
-        ? new THREE.ConeGeometry(0.36, 0.42, 8)
-        : new THREE.DodecahedronGeometry(0.3, 0),
-    hairMat
-  );
-  hairCrown.position.set(0, 1.72, 0.05);
-  root.add(hairCrown);
-
-  // Weapon arm (forward staff / blade)
-  const weaponArm = new THREE.Group();
-  weaponArm.position.set(0.42, 1.1, 0);
-  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.05, 8), armorMat);
-  shaft.rotation.x = Math.PI / 3;
-  shaft.position.set(0, 0.08, -0.28);
-  weaponArm.add(shaft);
-  const tipMat = new THREE.MeshStandardMaterial({
-    color: accentHex,
-    emissive: accentHex,
-    emissiveIntensity: 0.65,
-    roughness: 0.15,
-    metalness: 0.8,
-  });
-  const tip = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), tipMat);
-  tip.position.set(0, 0.35, -0.74);
-  weaponArm.add(tip);
-  root.add(weaponArm);
-
-  return { root, leftLeg, rightLeg, weaponArm };
-}
-
-function buildCompanionGroup(accentHex: string): THREE.Group {
-  const grp = new THREE.Group();
-  const body = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.28, 0),
-    new THREE.MeshStandardMaterial({
-      color: accentHex,
-      emissive: accentHex,
-      emissiveIntensity: 0.55,
-      roughness: 0.2,
-      metalness: 0.85,
-    })
-  );
-  const ring = new THREE.Mesh(
-    new THREE.TorusGeometry(0.42, 0.045, 8, 24),
-    new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.25, metalness: 0.8 })
-  );
-  ring.rotation.x = Math.PI / 2.2;
-  const eye = new THREE.Mesh(
-    new THREE.SphereGeometry(0.09, 10, 10),
-    new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#38bdf8', emissiveIntensity: 1.0 })
-  );
-  eye.position.z = -0.24;
-  grp.add(body, ring, eye);
-  return grp;
-}
-
-function buildNpcMeshGroup(role: string): THREE.Group {
-  const grp = new THREE.Group();
-  const cloakHex = role === 'merchant' ? '#eab308' : role === 'guardian' ? '#10b981' : '#06b6d4';
-  const body = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.24, 0.34, 0.9, 8),
-    new THREE.MeshStandardMaterial({ color: cloakHex, roughness: 0.65, metalness: 0.15 })
-  );
-  body.position.y = 0.65;
-  const head = new THREE.Mesh(
-    new THREE.SphereGeometry(0.24, 12, 10),
-    new THREE.MeshStandardMaterial({ color: '#fde68a', roughness: 0.55, metalness: 0.05 })
-  );
-  head.position.y = 1.32;
-  const crest = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.16, 0),
-    new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: cloakHex, emissiveIntensity: 0.9 })
-  );
-  crest.position.y = 1.85;
-  grp.add(body, head, crest);
-  return grp;
-}
-
-function disposeObject3D(root: THREE.Object3D): void {
-  root.traverse((child) => {
+function disposeObjectSubtree(obj: THREE.Object3D): void {
+  obj.traverse((child) => {
     const mesh = child as THREE.Mesh;
     if (mesh.geometry) {
       mesh.geometry.dispose();
     }
-    const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
-    for (const mat of mats) {
-      const std = mat as THREE.MeshStandardMaterial;
-      if (std.map) std.map.dispose();
-      mat.dispose();
+    const mat = mesh.material;
+    if (Array.isArray(mat)) {
+      mat.forEach(disposeMaterialAndTextures);
+    } else if (mat) {
+      disposeMaterialAndTextures(mat);
     }
   });
 }
 
-function buildPropGroup(
-  prop: SandboxProp,
-  state: OpenWorldSandboxState,
-  palette: [string, string, string]
-): THREE.Group {
-  const grp = new THREE.Group();
-  grp.position.set(prop.x, prop.y, prop.z);
-  grp.rotation.y = prop.rotY;
-  grp.scale.setScalar(prop.scale);
+function createContactShadow(radius: number): THREE.Mesh {
+  const geo = new THREE.CircleGeometry(radius, 16);
+  geo.rotateX(-Math.PI / 2);
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0x050914,
+    transparent: true,
+    opacity: 0.34,
+    depthWrite: false,
+  });
+  const disc = new THREE.Mesh(geo, mat);
+  disc.position.y = 0.02;
+  return disc;
+}
 
-  const [primaryHex, secondaryHex, accentHex] = palette;
-  const stoneMat = new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.86, metalness: 0.08 });
-  const darkTrimMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.42, metalness: 0.55 });
-  const woodMat = new THREE.MeshStandardMaterial({ color: '#784e2e', roughness: 0.85, metalness: 0.04 });
-  const accentMat = new THREE.MeshStandardMaterial({
+/**
+ * Builds a multi-part 3-to-5-part enemy group pivoted at bottom-center (y = 0).
+ */
+function buildEnemyGroup(archetype: string, enemyHex: string, accentHex: string): THREE.Group {
+  const root = new THREE.Group();
+  const baseMat = new THREE.MeshStandardMaterial({ color: enemyHex, roughness: 0.45, metalness: 0.2 });
+  const eyeMat = new THREE.MeshStandardMaterial({
     color: accentHex,
     emissive: accentHex,
-    emissiveIntensity: 0.35,
-    roughness: 0.22,
-    metalness: 0.72,
+    emissiveIntensity: 0.55,
+    roughness: 0.3,
   });
 
-  // Contact shadow disc
-  const shadow = new THREE.Mesh(
-    new THREE.CircleGeometry(prop.kind === 'tower' ? 1.8 : 1.0, 16),
-    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.32, depthWrite: false })
+  if (archetype === 'boss_kala') {
+    const core = new THREE.Mesh(new THREE.DodecahedronGeometry(0.95, 0), baseMat);
+    core.position.y = 1.25;
+    const crown = new THREE.Mesh(new THREE.TorusGeometry(0.75, 0.12, 8, 18), eyeMat);
+    crown.position.y = 2.15;
+    crown.rotation.x = Math.PI / 2;
+    const hornL = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.72, 6), eyeMat);
+    hornL.position.set(-0.58, 2.35, 0);
+    hornL.rotation.z = 0.45;
+    const hornR = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.72, 6), eyeMat);
+    hornR.position.set(0.58, 2.35, 0);
+    hornR.rotation.z = -0.45;
+    root.add(core, crown, hornL, hornR, createContactShadow(1.3));
+    return root;
+  }
+
+  if (archetype === 'wisp') {
+    const body = new THREE.Mesh(new THREE.OctahedronGeometry(0.46, 0), baseMat);
+    body.position.y = 0.85;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.06, 6, 16), eyeMat);
+    ring.position.y = 0.85;
+    ring.rotation.x = Math.PI / 3;
+    root.add(body, ring, createContactShadow(0.55));
+    return root;
+  }
+
+  if (archetype === 'sentinel') {
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.44, 1.05, 8), baseMat);
+    torso.position.y = 0.54;
+    const helm = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.42, 0.44), baseMat);
+    helm.position.y = 1.26;
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.12, 0.12), eyeMat);
+    visor.position.set(0, 1.26, 0.22);
+    root.add(torso, helm, visor, createContactShadow(0.62));
+    return root;
+  }
+
+  // Slime (default)
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(0.46, 12, 10), baseMat);
+  dome.scale.set(1.1, 0.78, 1.0);
+  dome.position.y = 0.36;
+  const eyeGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
+  const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
+  eyeL.position.set(-0.15, 0.44, 0.36);
+  const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
+  eyeR.position.set(0.15, 0.44, 0.36);
+  root.add(dome, eyeL, eyeR, createContactShadow(0.52));
+  return root;
+}
+
+function buildTreeProp(trunkHex: string, leafHex: string, scale: number): THREE.Group {
+  const g = new THREE.Group();
+  const trunk = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18 * scale, 0.26 * scale, 1.4 * scale, 7),
+    new THREE.MeshStandardMaterial({ color: trunkHex, roughness: 0.88 })
   );
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.025;
-  grp.add(shadow);
+  trunk.position.y = 0.7 * scale;
+  const crownMat = new THREE.MeshStandardMaterial({ color: leafHex, roughness: 0.76 });
+  const cone1 = new THREE.Mesh(new THREE.ConeGeometry(1.05 * scale, 1.6 * scale, 7), crownMat);
+  cone1.position.y = 1.9 * scale;
+  const cone2 = new THREE.Mesh(new THREE.ConeGeometry(0.75 * scale, 1.3 * scale, 7), crownMat);
+  cone2.position.y = 2.75 * scale;
+  g.add(trunk, cone1, cone2, createContactShadow(0.95 * scale));
+  return g;
+}
 
-  if (prop.kind === 'custom_glb' && prop.customMeshId) {
-    const slot = state.customAssets.find((a) => a.id === prop.customMeshId);
-    if (slot?.mesh && slot.mesh.positions.length >= 9) {
-      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.05, 0.22, 16), darkTrimMat);
-      pedestal.position.y = 0.11;
-      grp.add(pedestal);
+function buildCustomPropGroup(spec: GeneratedMesh3DSpec, accentHex: string): THREE.Group {
+  const grp = new THREE.Group();
+  if (spec.vertices.length < 3 || spec.triangles.length === 0) return grp;
 
-      const geom = new THREE.BufferGeometry();
-      geom.setAttribute('position', new THREE.Float32BufferAttribute(slot.mesh.positions, 3));
-      if (slot.mesh.normals.length === slot.mesh.positions.length) {
-        geom.setAttribute('normal', new THREE.Float32BufferAttribute(slot.mesh.normals, 3));
-      }
-      if (slot.mesh.indices.length >= 3) {
-        geom.setIndex(slot.mesh.indices);
-      }
-      if (slot.mesh.normals.length !== slot.mesh.positions.length) {
-        geom.computeVertexNormals();
-      }
-      const glbMat = new THREE.MeshStandardMaterial({
-        color: prop.colorHex || slot.mesh.baseColorHex || '#67e8f9',
-        roughness: 0.38,
-        metalness: 0.32,
-        side: THREE.DoubleSide,
-      });
-      const customMesh = new THREE.Mesh(geom, glbMat);
-      customMesh.position.y = 0.22;
-      customMesh.castShadow = true;
-      grp.add(customMesh);
-      return grp;
-    }
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (const v of spec.vertices) {
+    if (v.x < minX) minX = v.x;
+    if (v.y < minY) minY = v.y;
+    if (v.z < minZ) minZ = v.z;
+    if (v.x > maxX) maxX = v.x;
+    if (v.y > maxY) maxY = v.y;
+    if (v.z > maxZ) maxZ = v.z;
+  }
+  const cx = (minX + maxX) * 0.5;
+  const cz = (minZ + maxZ) * 0.5;
+  const span = Math.max(0.25, maxX - minX, maxY - minY, maxZ - minZ);
+  const normScale = 1.65 / span;
+
+  const positions = new Float32Array(spec.triangles.length * 9);
+  let ptr = 0;
+  for (const tri of spec.triangles) {
+    const va = spec.vertices[tri.a];
+    const vb = spec.vertices[tri.b];
+    const vc = spec.vertices[tri.c];
+    if (!va || !vb || !vc) continue;
+    positions[ptr++] = (va.x - cx) * normScale;
+    positions[ptr++] = (va.y - minY) * normScale;
+    positions[ptr++] = (va.z - cz) * normScale;
+    positions[ptr++] = (vb.x - cx) * normScale;
+    positions[ptr++] = (vb.y - minY) * normScale;
+    positions[ptr++] = (vb.z - cz) * normScale;
+    positions[ptr++] = (vc.x - cx) * normScale;
+    positions[ptr++] = (vc.y - minY) * normScale;
+    positions[ptr++] = (vc.z - cz) * normScale;
   }
 
-  if (prop.kind === 'custom_sprite') {
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.2, 8), woodMat);
-    post.position.y = 0.6;
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.5, 0.12), darkTrimMat);
-    frame.position.y = 1.65;
-    const face = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.32, 1.32),
-      new THREE.MeshBasicMaterial({ color: '#ffffff' })
-    );
-    face.position.set(0, 1.65, 0.07);
-    if (prop.customSpriteUrl) {
-      const loader = new THREE.TextureLoader();
-      loader.load(prop.customSpriteUrl, (tex) => {
-        tex.colorSpace = THREE.SRGBColorSpace;
-        (face.material as THREE.MeshBasicMaterial).map = tex;
-        (face.material as THREE.MeshBasicMaterial).needsUpdate = true;
-      });
-    }
-    grp.add(post, frame, face);
-    return grp;
-  }
-
-  switch (prop.kind) {
-    case 'tower': {
-      const plinth = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.65, 0.6, 8), stoneMat);
-      plinth.position.y = 0.3;
-      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(1.02, 1.22, 3.8, 8), stoneMat);
-      shaft.position.y = 2.5;
-      shaft.castShadow = true;
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(1.38, 1.1, 0.5, 8), darkTrimMat);
-      cap.position.y = 4.65;
-      const spire = new THREE.Mesh(new THREE.ConeGeometry(0.82, 1.4, 8), darkTrimMat);
-      spire.position.y = 5.6;
-      const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0), accentMat);
-      beacon.position.y = 6.65;
-      grp.add(plinth, shaft, cap, spire, beacon);
-      break;
-    }
-    case 'lantern': {
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.35, 0.55), stoneMat);
-      plinth.position.y = 0.18;
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 2.1, 8), darkTrimMat);
-      pole.position.y = 1.35;
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(0.45, 0.32, 4), darkTrimMat);
-      roof.position.y = 2.58;
-      const core = new THREE.Mesh(
-        new THREE.SphereGeometry(0.22, 10, 10),
-        new THREE.MeshStandardMaterial({ color: '#fde68a', emissive: '#f59e0b', emissiveIntensity: 1.2, roughness: 0.15 })
-      );
-      core.position.y = 2.28;
-      grp.add(plinth, pole, roof, core);
-      break;
-    }
-    case 'crystal': {
-      const base = new THREE.Mesh(new THREE.DodecahedronGeometry(0.52, 0), stoneMat);
-      base.scale.set(1.2, 0.5, 1.2);
-      base.position.y = 0.22;
-      const main = new THREE.Mesh(new THREE.ConeGeometry(0.38, 1.75, 6), accentMat);
-      main.position.y = 1.08;
-      main.rotation.z = 0.1;
-      const shardL = new THREE.Mesh(new THREE.ConeGeometry(0.22, 1.05, 6), accentMat);
-      shardL.position.set(-0.34, 0.72, 0.15);
-      shardL.rotation.z = 0.42;
-      const shardR = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.85, 6), accentMat);
-      shardR.position.set(0.32, 0.64, -0.14);
-      shardR.rotation.z = -0.38;
-      grp.add(base, main, shardL, shardR);
-      break;
-    }
-    case 'tree': {
-      const rootFlare = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.42, 0.5, 7), woodMat);
-      rootFlare.position.y = 0.25;
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, 1.7, 7), woodMat);
-      trunk.position.y = 1.15;
-      trunk.castShadow = true;
-      const leafMat = new THREE.MeshStandardMaterial({ color: secondaryHex, roughness: 0.78, metalness: 0.02 });
-      const canopyA = new THREE.Mesh(new THREE.DodecahedronGeometry(1.05, 1), leafMat);
-      canopyA.position.set(0, 2.35, 0);
-      canopyA.castShadow = true;
-      const canopyB = new THREE.Mesh(new THREE.DodecahedronGeometry(0.75, 1), leafMat);
-      canopyB.position.set(0.45, 2.85, -0.2);
-      grp.add(rootFlare, trunk, canopyA, canopyB);
-      break;
-    }
-    case 'rock': {
-      const boulder = new THREE.Mesh(new THREE.DodecahedronGeometry(0.78, 0), stoneMat);
-      boulder.scale.set(1.15, 0.78, 1.0);
-      boulder.position.y = 0.48;
-      const side = new THREE.Mesh(new THREE.DodecahedronGeometry(0.44, 0), darkTrimMat);
-      side.position.set(0.55, 0.28, 0.3);
-      const moss = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.42, 0.52, 0.12, 7),
-        new THREE.MeshStandardMaterial({ color: primaryHex, roughness: 0.9 })
-      );
-      moss.position.y = 0.94;
-      grp.add(boulder, side, moss);
-      break;
-    }
-    case 'wall': {
-      const footing = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.35, 0.65), stoneMat);
-      footing.position.y = 0.18;
-      const body = new THREE.Mesh(new THREE.BoxGeometry(2.05, 1.55, 0.45), woodMat);
-      body.position.y = 1.1;
-      body.castShadow = true;
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.18, 0.54), darkTrimMat);
-      beam.position.y = 1.92;
-      grp.add(footing, body, beam);
-      break;
-    }
-    case 'platform': {
-      const pillarA = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.55, 0.32), stoneMat);
-      pillarA.position.set(-1.35, 0.28, -1.35);
-      const pillarB = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.55, 0.32), stoneMat);
-      pillarB.position.set(1.35, 0.28, 1.35);
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.26, 3.8), woodMat);
-      deck.position.y = 0.38;
-      const rim = new THREE.Mesh(new THREE.BoxGeometry(3.96, 0.12, 3.96), darkTrimMat);
-      rim.position.y = 0.26;
-      grp.add(pillarA, pillarB, rim, deck);
-      break;
-    }
-    case 'turret': {
-      const tripod = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.95, 0.55, 6), stoneMat);
-      tripod.position.y = 0.28;
-      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.6, 0.75, 12), darkTrimMat);
-      drum.position.y = 0.92;
-      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 1.2, 8), accentMat);
-      barrel.rotation.x = Math.PI / 2;
-      barrel.position.set(0, 1.08, -0.68);
-      const dome = new THREE.Mesh(new THREE.SphereGeometry(0.35, 12, 10), accentMat);
-      dome.position.y = 1.35;
-      grp.add(tripod, drum, barrel, dome);
-      break;
-    }
-  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions.subarray(0, ptr), 3));
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({
+    color: spec.triangles[0]?.color || accentHex,
+    emissive: accentHex,
+    emissiveIntensity: 0.18,
+    roughness: 0.42,
+    metalness: 0.28,
+    side: THREE.DoubleSide,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'customPropRelic';
+  grp.add(mesh, createContactShadow(0.75));
   return grp;
 }
 
-export const OpenWorld3DCanvas: React.FC<Props> = ({
-  sandboxRef,
-  traits,
-  mobileInputRef,
-  commandQueueRef,
-  paused,
-  onHudSnapshot,
-}) => {
+export function OpenWorld3DCanvas({
+  worldRefExternal,
+  shellState,
+  styleId,
+  customPalettes,
+  cameraPreset,
+  weather,
+  deviceProfile,
+  customCharacter,
+  customPropMesh,
+  vfxShader,
+  aiMode = 'off',
+  onWebGlStatus,
+}: OpenWorld3DCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const pausedRef = useRef(paused);
-  pausedRef.current = paused;
-  const traitsRef = useRef(traits);
-  traitsRef.current = traits;
-  const onHudRef = useRef(onHudSnapshot);
-  onHudRef.current = onHudSnapshot;
-  const [webglError, setWebglError] = useState<string | null>(null);
+
+  const liveConfigRef = useRef({
+    shellState,
+    styleId,
+    customPalettes,
+    cameraPreset,
+    weather,
+    deviceProfile,
+    customCharacter,
+    customPropMesh,
+    vfxShader,
+    aiMode,
+  });
+  liveConfigRef.current = {
+    shellState,
+    styleId,
+    customPalettes,
+    cameraPreset,
+    weather,
+    deviceProfile,
+    customCharacter,
+    customPropMesh,
+    vfxShader,
+    aiMode,
+  };
+
+  const onWebGlStatusRef = useRef(onWebGlStatus);
+  onWebGlStatusRef.current = onWebGlStatus;
 
   useEffect(() => {
-    const container = mountRef.current;
-    if (!container) return;
+    const mount = mountRef.current;
+    if (!mount) return;
 
-    const isSoftwareGl = detectSoftwareWebGL();
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: !isSoftwareGl,
+        antialias: liveConfigRef.current.deviceProfile.activeTier !== 'eco',
+        powerPreference: liveConfigRef.current.deviceProfile.activeTier === 'eco' ? 'low-power' : 'high-performance',
         preserveDrawingBuffer: true,
-        powerPreference: isSoftwareGl ? 'low-power' : 'high-performance',
       });
     } catch {
-      setWebglError('WebGL unavailable on this device — switching to 2.5D/2D canvas mode.');
+      onWebGlStatusRef.current?.(false);
       return;
     }
 
-    const width = Math.max(320, container.clientWidth || 960);
-    const height = Math.max(240, container.clientHeight || 540);
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height);
+    onWebGlStatusRef.current?.(true);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
-    renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMappingExposure = 1.05;
+    renderer.shadowMap.enabled = false;
+    renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio || 1, liveConfigRef.current.deviceProfile.activeTier === 'eco' ? 1.25 : 2)
+    );
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    mount.appendChild(renderer.domElement);
 
-    const domEl = renderer.domElement;
-    domEl.style.width = '100%';
-    domEl.style.height = '100%';
-    domEl.style.display = 'block';
-    container.innerHTML = '';
-    container.appendChild(domEl);
+    // Detect Software WebGL (SwiftShader / llvmpipe) to pace GPU fence safely
+    const gl = renderer.getContext();
+    let rendererName = '';
+    try {
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      rendererName = String(dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+    } catch {
+      rendererName = '';
+    }
+    const isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(rendererName);
+    const isWebGL2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
 
     const scene = new THREE.Scene();
-    const state = sandboxRef.current;
-    const styleSpec = getStyleSpec(state.styleId);
-    const skyHex = styleSpec.palette[0] || '#1e3a5f';
-    const groundHex = styleSpec.palette[1] || '#2f4f3f';
-    const primaryHex = styleSpec.palette[2] || '#3b82f6';
-    const secondaryHex = styleSpec.palette[3] || '#22c55e';
-    const skinHex = styleSpec.palette[4] || '#f6d2b6';
-    const accentHex = styleSpec.palette[6] || '#38bdf8';
+    const camera = new THREE.PerspectiveCamera(56, Math.max(1, mount.clientWidth) / Math.max(1, mount.clientHeight), 0.2, 160);
 
-    scene.background = new THREE.Color(skyHex);
-    scene.fog = new THREE.FogExp2(skyHex, 0.0115);
-
+    // RoomEnvironment + PMREMGenerator (shared standard lighting)
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environment = envTex;
+    const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.7;
 
-    const camera = new THREE.PerspectiveCamera(54, width / height, 0.25, 220);
+    const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.72);
+    const dirLight = new THREE.DirectionalLight(0xfff1d6, 1.45);
+    dirLight.position.set(14, 24, 16);
+    scene.add(hemiLight, dirLight);
 
-    // Warm/cool contrast lighting
-    const hemi = new THREE.HemisphereLight('#bfe2ff', '#27303f', 0.85);
-    scene.add(hemi);
+    const worldGroup = new THREE.Group();
+    const dynamicGroup = new THREE.Group();
+    scene.add(worldGroup, dynamicGroup);
 
-    const sun = new THREE.DirectionalLight('#fff2d6', 2.2);
-    sun.position.set(28, 44, 24);
-    if (!isSoftwareGl) {
-      sun.castShadow = true;
-      sun.shadow.mapSize.set(1024, 1024);
-      sun.shadow.bias = -0.0005;
-      sun.shadow.camera.near = 2;
-      sun.shadow.camera.far = 140;
-      sun.shadow.camera.left = -45;
-      sun.shadow.camera.right = 45;
-      sun.shadow.camera.top = 45;
-      sun.shadow.camera.bottom = -45;
-    }
-    scene.add(sun);
-
-    // Terrain mesh (48x48 segments = smooth hills & crisp FPS)
-    const groundTex = createProceduralGroundTexture(groundHex, accentHex);
-    groundTex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
-    const terrainGeo = new THREE.PlaneGeometry(144, 144, 48, 48);
-    terrainGeo.rotateX(-Math.PI / 2);
-    const posAttr = terrainGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < posAttr.count; i++) {
-      const vx = posAttr.getX(i);
-      const vz = posAttr.getZ(i);
-      posAttr.setY(i, sampleTerrainHeight(vx, vz, state.seed, state.biome));
-    }
-    terrainGeo.computeVertexNormals();
-    const terrainMat = new THREE.MeshStandardMaterial({
-      color: '#ffffff',
-      map: groundTex,
-      roughness: 0.88,
-      metalness: 0.05,
-    });
-    const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
-    terrainMesh.receiveShadow = !isSoftwareGl;
-    scene.add(terrainMesh);
-
-    // Subtle Sanctuary compass ring on spawn plateau
-    const plazaRing = new THREE.Mesh(
-      new THREE.RingGeometry(4.6, 5.1, 36),
-      new THREE.MeshBasicMaterial({ color: accentHex, side: THREE.DoubleSide, transparent: true, opacity: 0.55 })
-    );
-    plazaRing.rotation.x = -Math.PI / 2;
-    plazaRing.position.y = sampleTerrainHeight(0, 0, state.seed, state.biome) + 0.04;
-    scene.add(plazaRing);
-
-    // Natural perimeter cliffs via InstancedMesh (framing horizon)
-    const cliffGeo = new THREE.DodecahedronGeometry(4.2, 0);
-    const cliffMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.9, metalness: 0.06 });
-    const cliffInst = new THREE.InstancedMesh(cliffGeo, cliffMat, 24);
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < 24; i++) {
-      const a = (i / 24) * Math.PI * 2;
-      const cx = Math.cos(a) * 67;
-      const cz = Math.sin(a) * 67;
-      const cy = sampleTerrainHeight(cx, cz, state.seed, state.biome);
-      dummy.position.set(cx, cy + 1.4, cz);
-      dummy.scale.set(1.2 + (i % 3) * 0.25, 1.1 + (i % 2) * 0.4, 1.1);
-      dummy.rotation.y = a;
-      dummy.updateMatrix();
-      cliffInst.setMatrixAt(i, dummy.matrix);
-    }
-    cliffInst.computeBoundingSphere();
-    scene.add(cliffInst);
-
-    // Build hero & companion
-    const heroRig = buildHeroGroup(traitsRef.current, primaryHex, accentHex, skinHex);
-    scene.add(heroRig.root);
-    const companionGroup = buildCompanionGroup(accentHex);
-    scene.add(companionGroup);
-
-    // Track synced prop meshes by prop.id & NPC meshes by npc.id
-    const propMeshes = new Map<number, THREE.Group>();
-    const npcMeshes = new Map<string, THREE.Group>();
-    const syncProps = (cur: OpenWorldSandboxState) => {
-      const activeIds = new Set<number>();
-      for (const prop of cur.props) {
-        activeIds.add(prop.id);
-        if (!propMeshes.has(prop.id)) {
-          const g = buildPropGroup(prop, cur, [primaryHex, secondaryHex, accentHex]);
-          propMeshes.set(prop.id, g);
-          scene.add(g);
-        }
-      }
-      for (const [id, mesh] of propMeshes.entries()) {
-        if (!activeIds.has(id)) {
-          scene.remove(mesh);
-          disposeObject3D(mesh);
-          propMeshes.delete(id);
-        }
-      }
-      if (Array.isArray(cur.npcs)) {
-        for (const npc of cur.npcs) {
-          let ng = npcMeshes.get(npc.id);
-          if (!ng) {
-            ng = buildNpcMeshGroup(npc.role);
-            npcMeshes.set(npc.id, ng);
-            scene.add(ng);
-          }
-          ng.position.set(npc.x, npc.y, npc.z);
-          ng.rotation.y = npc.yaw;
-        }
-      }
-    };
-    syncProps(state);
-
-    if (!isSoftwareGl) {
-      renderer.compile(scene, camera);
-    }
-
-    // Input & camera orbit state
-    const keys = new Set<string>();
-    let camYaw = 0;
-    let camPitch = 0.34;
-    let camDist = 11.5;
-    let dragging = false;
-    let dragStartX = 0;
-    let dragStartY = 0;
-    let dragMoved = false;
-
-    const raycaster = new THREE.Raycaster();
-    const ndc = new THREE.Vector2();
-    const camPos = new THREE.Vector3();
-    const camTarget = new THREE.Vector3();
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (document.activeElement as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      const k = e.key.toLowerCase();
-      keys.add(k);
-      if (pausedRef.current) return;
-      if (k === 'e') commandQueueRef.current.push('build');
-      else if (k === 'f') commandQueueRef.current.push('harvest');
-      else if (k === 'q' || k === 'x') commandQueueRef.current.push('remove');
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      keys.delete(e.key.toLowerCase());
-    };
-    const clearKeys = () => {
-      keys.clear();
-      dragging = false;
-    };
-
-    const onPointerDown = (e: PointerEvent) => {
-      dragging = true;
-      dragMoved = false;
-      dragStartX = e.clientX;
-      dragStartY = e.clientY;
-    };
-    const onPointerMove = (e: PointerEvent) => {
-      if (!dragging) return;
-      const dx = e.clientX - dragStartX;
-      const dy = e.clientY - dragStartY;
-      if (Math.hypot(dx, dy) > 4) dragMoved = true;
-      camYaw -= dx * 0.0065;
-      camPitch = Math.max(0.14, Math.min(1.05, camPitch + dy * 0.005));
-      dragStartX = e.clientX;
-      dragStartY = e.clientY;
-    };
-    const onPointerUp = (e: PointerEvent) => {
-      if (dragging && !dragMoved && !pausedRef.current) {
-        // Click on terrain places prop or moves focus cleanly
-        const rect = domEl.getBoundingClientRect();
-        ndc.x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-        ndc.y = -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
-        raycaster.setFromCamera(ndc, camera);
-        const hits = raycaster.intersectObject(terrainMesh, false);
-        if (hits.length > 0 && e.shiftKey) {
-          const hitPt = hits[0].point;
-          const res = placeSandboxProp(sandboxRef.current, hitPt.x, hitPt.z);
-          if (res.ok) soundEngine.playSfx('switch');
-        }
-      }
-      dragging = false;
-    };
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      camDist = Math.max(5.5, Math.min(24, camDist + e.deltaY * 0.01));
-    };
-
-    const ro = new ResizeObserver(() => {
-      if (!container) return;
-      const w = Math.max(320, container.clientWidth);
-      const h = Math.max(240, container.clientHeight);
+    const resize = () => {
+      const w = Math.max(320, mount.clientWidth);
+      const h = Math.max(240, mount.clientHeight);
+      renderer.setSize(w, h, false);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+    };
+    resize();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    ro?.observe(mount);
+    window.addEventListener('resize', resize);
+
+    // Track rebuilt world signature & initial camera snap
+    let builtSignature = '';
+    let cameraInitialized = false;
+    let heroGroup: THREE.Group | null = null;
+    let customRelicGroup: THREE.Group | null = null;
+    let companionMesh: THREE.Mesh | null = null;
+    let gatePortalMesh: THREE.Mesh | null = null;
+    const enemyNodes = new Map<number, THREE.Group>();
+    const shardNodes = new Map<number, THREE.Mesh>();
+    const coinNodes = new Map<number, THREE.Mesh>();
+    const switchNodes = new Map<number, THREE.Mesh>();
+    const projectilePool: THREE.Mesh[] = [];
+    const projGeo = new THREE.SphereGeometry(0.24, 10, 8);
+    const projPlayerMat = new THREE.MeshStandardMaterial({
+      color: '#38bdf8',
+      emissive: '#38bdf8',
+      emissiveIntensity: 0.7,
+      roughness: 0.3,
     });
-    ro.observe(container);
+    const projEnemyMat = new THREE.MeshStandardMaterial({
+      color: '#f43f5e',
+      emissive: '#f43f5e',
+      emissiveIntensity: 0.65,
+      roughness: 0.3,
+    });
 
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', clearKeys);
-    domEl.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    domEl.addEventListener('wheel', onWheel, { passive: false });
+    const rebuildWorldMeshes = (world: GameWorld, activeStyleId: ArtStyleId) => {
+      disposeObjectSubtree(worldGroup);
+      worldGroup.clear();
+      disposeObjectSubtree(dynamicGroup);
+      dynamicGroup.clear();
+      enemyNodes.clear();
+      shardNodes.clear();
+      coinNodes.clear();
+      switchNodes.clear();
+      projectilePool.length = 0;
 
-    // Initialize camera behind hero looking forward (-Z toward Sanctuary Spire)
-    const curInit = sandboxRef.current;
-    camera.position.set(curInit.player.x, curInit.player.y + 4.8, curInit.player.z + 10.5);
-    camera.lookAt(curInit.player.x, curInit.player.y + 1.4, curInit.player.z - 8);
+      const style = getStyleSpec(activeStyleId, liveConfigRef.current.customPalettes);
+      const p = style.palette;
+      const def = getWorldLevelDef(world);
+      const levelWidthM = Math.max(60, def.width * WORLD_PX_TO_METERS);
 
-    const glCtx = isSoftwareGl ? renderer.getContext() : null;
-    const isWebGL2 = typeof WebGL2RenderingContext !== 'undefined' && glCtx instanceof WebGL2RenderingContext;
+      scene.background = new THREE.Color(p[0]);
+      scene.fog = new THREE.Fog(p[0], 20, 72);
+      hemiLight.groundColor.set(p[1]);
 
-    let rafId = 0;
-    let timerId = 0;
+      // Ground plane + clean walkway lane strip
+      const groundShade = new THREE.Color(p[1]).multiplyScalar(0.74);
+      const groundMat = new THREE.MeshStandardMaterial({ color: groundShade, roughness: 0.9, metalness: 0.04 });
+      const ground = new THREE.Mesh(new THREE.PlaneGeometry(levelWidthM + 80, 64), groundMat);
+      ground.rotation.x = -Math.PI / 2;
+      ground.position.set(levelWidthM * 0.5, 0, 0);
+      worldGroup.add(ground);
+
+      const laneMat = new THREE.MeshStandardMaterial({ color: p[1], roughness: 0.76, metalness: 0.06 });
+      const lane = new THREE.Mesh(new THREE.BoxGeometry(levelWidthM + 8, 0.14, 4.4), laneMat);
+      lane.position.set(levelWidthM * 0.5, -0.04, 0);
+      worldGroup.add(lane);
+
+      // Platforms mapped 1:1 from LevelDefinition
+      const platMat = new THREE.MeshStandardMaterial({ color: p[2], roughness: 0.62, metalness: 0.12 });
+      for (const plat of def.platforms) {
+        const wM = Math.max(1.2, plat.w * WORLD_PX_TO_METERS);
+        const hM = Math.max(0.35, plat.h * WORLD_PX_TO_METERS);
+        const pos = simCoordsTo3D(plat.x + plat.w * 0.5, plat.y + plat.h * 0.5, def.groundY, 0);
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(wM, hM, 2.2), platMat);
+        mesh.position.set(pos.x, Math.max(0.25, pos.y), 0);
+        worldGroup.add(mesh);
+      }
+
+      // Background trees/rocks & open-world sandbox chunks
+      const biome: WorldBiomeKind =
+        activeStyleId === 'dark' ? 'obsidian' : activeStyleId === 'cyberpunk' ? 'cyber' : 'meadow';
+      const chunksToSpawn = Math.max(2, Math.min(4, Math.ceil(levelWidthM / 24)));
+      for (let cx = 0; cx < chunksToSpawn; cx++) {
+        const chunk = generateWorldChunk(world.level * 1337 + 404, cx, 0, biome, 24);
+        for (const prop of chunk.props) {
+          if (prop.kind === 'tree') {
+            const tGroup = buildTreeProp('#6b4f3a', p[2], prop.scale);
+            tGroup.position.set(prop.x, 0, prop.z);
+            worldGroup.add(tGroup);
+          } else {
+            const box = new THREE.Mesh(
+              new THREE.DodecahedronGeometry(0.55 * prop.scale, 0),
+              new THREE.MeshStandardMaterial({
+                color: prop.kind === 'lantern' ? p[6] : p[3],
+                emissive: prop.kind === 'lantern' ? p[6] : '#000000',
+                emissiveIntensity: prop.kind === 'lantern' ? 0.45 : 0,
+                roughness: 0.68,
+              })
+            );
+            box.position.set(prop.x, 0.5 * prop.scale, prop.z);
+            worldGroup.add(box);
+          }
+        }
+      }
+
+      // Exit Gate (4-part group pivoted at ground)
+      const gatePos = simCoordsTo3D(def.gate.x + def.gate.w * 0.5, def.gate.y + def.gate.h, def.groundY, 0);
+      const gateGroup = new THREE.Group();
+      const pillarMat = new THREE.MeshStandardMaterial({ color: p[3], roughness: 0.48, metalness: 0.3 });
+      const pL = new THREE.Mesh(new THREE.BoxGeometry(0.45, 3.2, 0.55), pillarMat);
+      pL.position.set(-1.1, 1.6, 0);
+      const pR = new THREE.Mesh(new THREE.BoxGeometry(0.45, 3.2, 0.55), pillarMat);
+      pR.position.set(1.1, 1.6, 0);
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.42, 0.65), pillarMat);
+      lintel.position.set(0, 3.35, 0);
+      gatePortalMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.75, 2.9),
+        new THREE.MeshStandardMaterial({
+          color: p[6],
+          emissive: p[6],
+          emissiveIntensity: 0.25,
+          roughness: 0.3,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.55,
+        })
+      );
+      gatePortalMesh.position.set(0, 1.55, 0);
+      gateGroup.add(pL, pR, lintel, gatePortalMesh);
+      gateGroup.position.set(gatePos.x, 0, 0);
+      worldGroup.add(gateGroup);
+
+      // Shards
+      const shardGeo = new THREE.OctahedronGeometry(0.38, 0);
+      const shardMat = new THREE.MeshStandardMaterial({
+        color: '#38bdf8',
+        emissive: '#38bdf8',
+        emissiveIntensity: 0.55,
+        roughness: 0.28,
+        metalness: 0.4,
+      });
+      for (const sh of world.shards) {
+        const sp = simCoordsTo3D(sh.x, sh.y, def.groundY, 0);
+        const m = new THREE.Mesh(shardGeo, shardMat);
+        m.position.set(sp.x, Math.max(0.65, sp.y), 0);
+        dynamicGroup.add(m);
+        shardNodes.set(sh.id, m);
+      }
+
+      // Coins
+      const coinGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.08, 12);
+      coinGeo.rotateX(Math.PI / 2);
+      const coinMat = new THREE.MeshStandardMaterial({
+        color: '#facc15',
+        emissive: '#ca8a04',
+        emissiveIntensity: 0.35,
+        roughness: 0.3,
+        metalness: 0.6,
+      });
+      for (const co of world.coins) {
+        const cp = simCoordsTo3D(co.x, co.y, def.groundY, 0);
+        const m = new THREE.Mesh(coinGeo, coinMat);
+        m.position.set(cp.x, Math.max(0.55, cp.y), 0);
+        dynamicGroup.add(m);
+        coinNodes.set(co.id, m);
+      }
+
+      // Switches
+      const swGeo = new THREE.CylinderGeometry(0.32, 0.4, 0.5, 8);
+      for (const sw of world.switches) {
+        const swPos = simCoordsTo3D(sw.x, sw.y, def.groundY, 0);
+        const m = new THREE.Mesh(
+          swGeo,
+          new THREE.MeshStandardMaterial({
+            color: sw.active ? '#4ade80' : '#f97316',
+            emissive: sw.active ? '#22c55e' : '#ea580c',
+            emissiveIntensity: 0.5,
+            roughness: 0.35,
+          })
+        );
+        m.position.set(swPos.x, Math.max(0.25, swPos.y), 0);
+        dynamicGroup.add(m);
+        switchNodes.set(sw.id, m);
+      }
+
+      // Enemies
+      for (const e of world.enemies) {
+        const grp = buildEnemyGroup(e.archetype, p[5], p[6]);
+        const ep = simCoordsTo3D(e.x, e.y, def.groundY, 0);
+        grp.position.set(ep.x, Math.max(0, ep.y - e.r * WORLD_PX_TO_METERS), 0);
+        dynamicGroup.add(grp);
+        enemyNodes.set(e.id, grp);
+      }
+
+      // Hero (Lossless Uploaded Character Card OR Articulated 7.5-Head Realistic Humanoid Rig)
+      const charSpec = liveConfigRef.current.customCharacter;
+      const vfxAccent = liveConfigRef.current.vfxShader?.primaryColor ?? p[6];
+      if (charSpec?.preserveOriginalGraphics && charSpec.originalImageDataUrl) {
+        heroGroup = buildUploadedCharacter3DGroup(
+          THREE,
+          charSpec.originalImageDataUrl,
+          charSpec.originalWidth ?? 128,
+          charSpec.originalHeight ?? 128
+        );
+      } else {
+        heroGroup = buildRealisticHumanoidGroup(THREE, {
+          primaryHex: charSpec?.primaryColor ?? p[2],
+          secondaryHex: charSpec?.secondaryColor ?? p[3],
+          accentHex: vfxAccent,
+          cloakHex: charSpec?.cloakColor ?? p[7],
+          hairHex: charSpec?.hairColor,
+          skinHex: charSpec?.skinColor,
+          metalHex: charSpec?.metalColor,
+          character: charSpec,
+        });
+      }
+      const hp = simCoordsTo3D(world.player.x, world.player.y, def.groundY, 0);
+      heroGroup.position.set(hp.x, Math.max(0, hp.y - world.player.h * 0.5 * WORLD_PX_TO_METERS), 0);
+      dynamicGroup.add(heroGroup);
+
+      // Imported / Custom 3D Prop Relic Mesh (.glb / .obj / .stl / .ply)
+      const propMeshSpec = liveConfigRef.current.customPropMesh;
+      if (propMeshSpec && propMeshSpec.triangles.length > 0) {
+        customRelicGroup = buildCustomPropGroup(propMeshSpec, vfxAccent);
+        customRelicGroup.position.set(hp.x + 3.2, 0.02, -1.6);
+        dynamicGroup.add(customRelicGroup);
+      } else {
+        customRelicGroup = null;
+      }
+
+      // AI Companion Drone
+      companionMesh = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.28, 0),
+        new THREE.MeshStandardMaterial({
+          color: vfxAccent,
+          emissive: vfxAccent,
+          emissiveIntensity: 0.65,
+          roughness: 0.25,
+        })
+      );
+      companionMesh.visible = false;
+      dynamicGroup.add(companionMesh);
+    };
+
+    // Pacing loop: GPU uses rAF, Software GL uses WebGL2 fenceSync + 80ms afterDraw pacing
     let disposed = false;
-    let lastTime = performance.now();
-    let hudEmitTimer = 0;
+    let rafId = 0;
+    let softTimerId = 0;
+    let activeSync: WebGLSync | null = null;
+    let lastTickMs = performance.now();
 
-    const afterDraw = (fn: () => void) => {
+    const afterDraw = (onReady: () => void) => {
       if (disposed) return;
-      if (isSoftwareGl && isWebGL2 && glCtx) {
-        const sync = glCtx.fenceSync(glCtx.SYNC_GPU_COMMANDS_COMPLETE, 0);
-        glCtx.flush();
+      if (isWebGL2 && 'fenceSync' in gl) {
+        if (activeSync) {
+          gl.deleteSync(activeSync);
+          activeSync = null;
+        }
+        activeSync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
         const poll = () => {
           if (disposed) return;
-          if (!sync || glCtx.clientWaitSync(sync, 0, 0) !== glCtx.TIMEOUT_EXPIRED) {
-            if (sync) glCtx.deleteSync(sync);
-            timerId = window.setTimeout(fn, 80);
-          } else {
-            timerId = window.setTimeout(poll, 16);
+          if (activeSync && gl.getSyncParameter(activeSync, gl.SYNC_STATUS) !== gl.SIGNALED) {
+            softTimerId = window.setTimeout(poll, 12);
+            return;
           }
+          if (activeSync) {
+            gl.deleteSync(activeSync);
+            activeSync = null;
+          }
+          softTimerId = window.setTimeout(onReady, 80);
         };
-        timerId = window.setTimeout(poll, 8);
+        softTimerId = window.setTimeout(poll, 80);
       } else {
-        rafId = requestAnimationFrame(fn);
+        softTimerId = window.setTimeout(onReady, 80);
       }
     };
 
     const tick = () => {
       if (disposed) return;
-      const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
-      lastTime = now;
+      const nowMs = performance.now();
+      const dt = Math.min(0.1, Math.max(0.008, (nowMs - lastTickMs) / 1000));
+      lastTickMs = nowMs;
 
-      const cur = sandboxRef.current;
-      if (!pausedRef.current) {
-        // Process queued one-shot sandbox commands
-        let processedCmd = false;
-        while (commandQueueRef.current.length > 0) {
-          processedCmd = true;
-          const cmd = commandQueueRef.current.shift()!;
-          if (cmd === 'build') {
-            const placeDist = 2.8;
-            const px = cur.player.x + Math.sin(cur.player.yaw) * placeDist;
-            const pz = cur.player.z + Math.cos(cur.player.yaw) * placeDist;
-            const r = placeSandboxProp(cur, px, pz);
-            soundEngine.playSfx(r.ok ? 'switch' : 'ui_error');
-          } else if (cmd === 'harvest') {
-            const r = harvestOrInteractNearest(cur);
-            soundEngine.playSfx(r.harvested ? 'shard' : 'ui_click');
-          } else if (cmd === 'remove') {
-            const ok = removeNearestProp(cur);
-            soundEngine.playSfx(ok ? 'hit' : 'ui_click');
+      const cfg = liveConfigRef.current;
+      const world = worldRefExternal.current;
+      if (world && cfg.shellState !== 'studio' && cfg.shellState !== 'landing' && cfg.shellState !== 'generating') {
+        const cc = cfg.customCharacter;
+        const sig = `${world.level}:${world.genreId}:${cfg.styleId}:${cc?.seed ?? 0}:${cc?.preserveOriginalGraphics ? 1 : 0}:${cc?.originalImageDataUrl?.length ?? 0}:${cc?.bodyBuild ?? ''}:${cc?.hairStyle ?? ''}:${cc?.weaponKind ?? ''}:${cc?.cloakColor ?? ''}:${cfg.customPropMesh?.seed ?? 0}:${cfg.vfxShader?.id ?? ''}`;
+        if (sig !== builtSignature) {
+          builtSignature = sig;
+          cameraInitialized = false;
+          rebuildWorldMeshes(world, cfg.styleId);
+        }
+
+        const def = getWorldLevelDef(world);
+        const t = nowMs * 0.001;
+
+        if (customRelicGroup) {
+          customRelicGroup.rotation.y = t * 0.65;
+        }
+
+        // Sync Hero (Articulated Realistic Humanoid Gait OR Lossless Uploaded Card)
+        if (heroGroup) {
+          const hp = simCoordsTo3D(world.player.x, world.player.y, def.groundY, 0);
+          const baseGroundY = Math.max(0, hp.y - world.player.h * 0.5 * WORLD_PX_TO_METERS);
+          const isMoving = Math.abs(world.player.vx) > 20;
+
+          if (heroGroup.name === 'uploadedHero3DRoot') {
+            heroGroup.position.set(
+              hp.x,
+              baseGroundY + (isMoving && world.player.grounded ? Math.abs(Math.sin(t * 10)) * 0.08 : 0),
+              0
+            );
+            heroGroup.scale.x = world.player.facing >= 0 ? 1 : -1;
+            heroGroup.rotation.y = world.player.facing * 0.14;
+          } else {
+            heroGroup.position.set(hp.x, baseGroundY, 0);
+            heroGroup.scale.x = 1;
+            heroGroup.rotation.y = world.player.facing >= 0 ? Math.PI * 0.42 : -Math.PI * 0.42;
+            const pose =
+              world.player.hp <= 0
+                ? 'ko'
+                : world.player.dashTimer > 0
+                  ? 'dash'
+                  : !world.player.grounded
+                    ? world.player.vy < 0
+                      ? 'jump'
+                      : 'fall'
+                    : isMoving
+                      ? 'walk'
+                      : 'idle';
+            animateHumanoidRig(heroGroup, {
+              pose,
+              time: t,
+              attackActive: world.player.attackTimer > 0,
+              moving: isMoving,
+              grounded: world.player.grounded,
+            });
           }
         }
-        if (processedCmd) hudEmitTimer = 1;
 
-        const mob = mobileInputRef.current;
-        const moveX = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0) + mob.moveX;
-        const moveZ = (keys.has('s') || keys.has('arrowdown') ? 1 : 0) - (keys.has('w') || keys.has('arrowup') ? 1 : 0) + mob.moveZ;
-        const jumpPressed = keys.has(' ') || mob.jump;
-        const sprintHeld = keys.has('shift') || mob.sprint;
+        // Sync Companion
+        if (companionMesh && heroGroup) {
+          companionMesh.visible = cfg.aiMode !== 'off';
+          if (companionMesh.visible) {
+            companionMesh.position.set(
+              heroGroup.position.x - world.player.facing * 0.9,
+              heroGroup.position.y + 1.9 + Math.sin(t * 3.4) * 0.16,
+              -0.4
+            );
+            companionMesh.rotation.y = t * 2.2;
+          }
+        }
 
-        stepOpenWorldSandbox(
-          cur,
-          { moveX, moveZ, jumpPressed, sprintHeld, actionPressed: false, yawRadians: camYaw },
-          dt
-        );
+        // Sync Gate state
+        if (gatePortalMesh) {
+          const gateMat = gatePortalMesh.material as THREE.MeshStandardMaterial;
+          gateMat.emissiveIntensity = world.gateUnlocked ? 1.1 : 0.2;
+          gateMat.opacity = world.gateUnlocked ? 0.88 : 0.35;
+        }
+
+        // Sync Shards, Coins, Switches
+        for (const sh of world.shards) {
+          const node = shardNodes.get(sh.id);
+          if (node) {
+            node.visible = !sh.collected;
+            node.rotation.y = t * 2.4 + sh.id;
+          }
+        }
+        for (const co of world.coins) {
+          const node = coinNodes.get(co.id);
+          if (node) {
+            node.visible = !co.collected;
+            node.rotation.y = t * 3.1 + co.id;
+          }
+        }
+        for (const sw of world.switches) {
+          const node = switchNodes.get(sw.id);
+          if (node) {
+            const mat = node.material as THREE.MeshStandardMaterial;
+            mat.color.set(sw.active ? '#4ade80' : '#f97316');
+            mat.emissive.set(sw.active ? '#22c55e' : '#ea580c');
+          }
+        }
+
+        // Sync Enemies
+        for (const e of world.enemies) {
+          const node = enemyNodes.get(e.id);
+          if (!node) continue;
+          node.visible = !e.dead;
+          if (!e.dead) {
+            const ep = simCoordsTo3D(e.x, e.y, def.groundY, 0);
+            node.position.set(ep.x, Math.max(0, ep.y - e.r * WORLD_PX_TO_METERS), 0);
+            node.rotation.y = e.vx >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+          }
+        }
+
+        // Sync Projectiles via pooled meshes
+        for (let i = 0; i < world.projectiles.length; i++) {
+          const pr = world.projectiles[i];
+          let mesh = projectilePool[i];
+          if (!mesh) {
+            mesh = new THREE.Mesh(projGeo, pr.fromPlayer ? projPlayerMat : projEnemyMat);
+            projectilePool.push(mesh);
+            dynamicGroup.add(mesh);
+          }
+          mesh.material = pr.fromPlayer ? projPlayerMat : projEnemyMat;
+          const pp = simCoordsTo3D(pr.x, pr.y, def.groundY, 0);
+          mesh.position.set(pp.x, Math.max(0.2, pp.y), 0);
+          mesh.visible = true;
+        }
+        for (let i = world.projectiles.length; i < projectilePool.length; i++) {
+          projectilePool[i].visible = false;
+        }
+
+        // Smooth Exponential Camera Preset Tracking
+        if (heroGroup) {
+          const hx = heroGroup.position.x;
+          const hy = heroGroup.position.y;
+          let targetCamX = hx + world.player.facing * 1.4;
+          let targetCamY = hy + 4.2;
+          let targetCamZ = 11.4;
+          let lookX = hx + world.player.facing * 1.6;
+          let lookY = hy + 1.1;
+          let lookZ = 0;
+
+          if (cfg.cameraPreset === 'iso_fixed') {
+            targetCamX = hx + 7.5;
+            targetCamY = hy + 8.5;
+            targetCamZ = 8.5;
+            lookX = hx;
+            lookY = hy + 0.8;
+          } else if (cfg.cameraPreset === 'fps_raycast') {
+            targetCamX = hx - world.player.facing * 1.1;
+            targetCamY = hy + 1.85;
+            targetCamZ = 1.6;
+            lookX = hx + world.player.facing * 7.5;
+            lookY = hy + 1.4;
+            lookZ = 0;
+          }
+
+          const smooth = cameraInitialized ? 1 - Math.exp(-8.5 * dt) : 1;
+          cameraInitialized = true;
+          camera.position.x += (targetCamX - camera.position.x) * smooth;
+          camera.position.y += (Math.max(0.8, targetCamY) - camera.position.y) * smooth;
+          camera.position.z += (targetCamZ - camera.position.z) * smooth;
+          camera.lookAt(lookX, lookY, lookZ);
+        }
+
+        renderer.render(scene, camera);
       }
 
-      syncProps(cur);
-
-      // Update hero rig + gait stride
-      heroRig.root.position.set(cur.player.x, cur.player.y, cur.player.z);
-      heroRig.root.rotation.y = cur.player.yaw + Math.PI;
-      const stride = Math.sin(cur.player.moveDist * 2.4) * (cur.player.grounded ? 0.55 : 0.15);
-      heroRig.leftLeg.rotation.x = stride;
-      heroRig.rightLeg.rotation.x = -stride;
-      heroRig.weaponArm.rotation.x = Math.cos(cur.player.moveDist * 2.4) * 0.25;
-
-      // Update companion drone
-      companionGroup.position.set(cur.companion.x, cur.companion.y, cur.companion.z);
-      companionGroup.rotation.y = now * 0.0014;
-
-      // Subtle day/night light curve
-      const sunAngle = ((cur.timeOfDay - 6) / 12) * Math.PI;
-      const daylight = Math.max(0.28, Math.sin(Math.max(0.15, Math.min(Math.PI - 0.15, sunAngle))));
-      sun.intensity = 1.0 + daylight * 1.4;
-      hemi.intensity = 0.48 + daylight * 0.45;
-
-      // Exponentially damped 3rd person chase camera
-      const targetCamX = cur.player.x + Math.sin(camYaw) * Math.cos(camPitch) * camDist;
-      const targetCamY = cur.player.y + 1.8 + Math.sin(camPitch) * camDist;
-      const targetCamZ = cur.player.z + Math.cos(camYaw) * Math.cos(camPitch) * camDist;
-      const terrainAtCam = sampleTerrainHeight(targetCamX, targetCamZ, cur.seed, cur.biome) + 1.25;
-      const damp = 1 - Math.exp(-8.5 * dt);
-      camPos.set(targetCamX, Math.max(targetCamY, terrainAtCam), targetCamZ);
-      camera.position.lerp(camPos, damp);
-      camTarget.set(cur.player.x, cur.player.y + 1.35, cur.player.z);
-      camera.lookAt(camTarget);
-
-      renderer.render(scene, camera);
-
-      hudEmitTimer += dt;
-      if (hudEmitTimer >= 0.14) {
-        hudEmitTimer = 0;
-        onHudRef.current({
-          x: Math.round(cur.player.x),
-          y: Math.round(cur.player.y),
-          z: Math.round(cur.player.z),
-          biome: cur.biome,
-          wood: cur.resources.wood,
-          stone: cur.resources.stone,
-          crystal: cur.resources.crystal,
-          score: cur.resources.score,
-          propCount: cur.props.length,
-          npcCount: cur.npcs?.length ?? 0,
-          timeOfDay: cur.timeOfDay,
-          statusMessage: cur.statusMessage,
-          rendererLabel: isSoftwareGl ? 'WebGL2 (CPU-Safe)' : 'WebGL2 (3D PBR)',
-        });
+      if (isSoftwareGl) {
+        afterDraw(tick);
+      } else {
+        rafId = window.requestAnimationFrame(tick);
       }
-
-      afterDraw(tick);
     };
 
-    afterDraw(tick);
+    // Render first frame immediately so paced software GL never shows an empty buffer
+    tick();
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(rafId);
-      clearTimeout(timerId);
-      ro.disconnect();
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', clearKeys);
-      domEl.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      domEl.removeEventListener('wheel', onWheel);
-      for (const mesh of propMeshes.values()) {
-        disposeObject3D(mesh);
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(softTimerId);
+      if (activeSync && isWebGL2 && 'deleteSync' in gl) {
+        gl.deleteSync(activeSync);
       }
-      propMeshes.clear();
-      for (const mesh of npcMeshes.values()) {
-        disposeObject3D(mesh);
-      }
-      npcMeshes.clear();
-      disposeObject3D(heroRig.root);
-      disposeObject3D(companionGroup);
-      groundTex.dispose();
-      terrainGeo.dispose();
-      terrainMat.dispose();
-      cliffGeo.dispose();
-      cliffMat.dispose();
-      envTex.dispose();
+      ro?.disconnect();
+      window.removeEventListener('resize', resize);
+      disposeObjectSubtree(worldGroup);
+      disposeObjectSubtree(dynamicGroup);
+      projGeo.dispose();
+      projPlayerMat.dispose();
+      projEnemyMat.dispose();
+      envRT.dispose();
       pmrem.dispose();
       renderer.dispose();
-      domEl.remove();
+      if (renderer.domElement.parentNode === mount) {
+        mount.removeChild(renderer.domElement);
+      }
     };
-  }, []);
+  }, [worldRefExternal]);
 
-  if (webglError) {
-    return (
-      <div className="flex h-full w-full items-center justify-center bg-slate-950 p-6 text-center text-sm text-amber-300">
-        {webglError}
-      </div>
-    );
-  }
-
-  return <div ref={mountRef} className="relative h-full w-full touch-none select-none" data-testid="open-world-3d-canvas" />;
-};
+  return <div ref={mountRef} data-testid="mungil-3d-webgl-container" className="h-full w-full" />;
+}

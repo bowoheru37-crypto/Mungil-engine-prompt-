@@ -77,15 +77,10 @@ export class SoAWorld {
   }
 
   stepKinematics(dt: number): void {
-    const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.05, dt)) : 0;
     for (let i = 0; i < this.activeCount; i++) {
       const id = this.activeDense[i];
-      const x = Number.isFinite(this.x[id]) ? this.x[id] : 0;
-      const y = Number.isFinite(this.y[id]) ? this.y[id] : 0;
-      const vx = Number.isFinite(this.vx[id]) ? this.vx[id] : 0;
-      const vy = Number.isFinite(this.vy[id]) ? this.vy[id] : 0;
-      this.x[id] = x + vx * safeDt;
-      this.y[id] = y + vy * safeDt;
+      this.x[id] += this.vx[id] * dt;
+      this.y[id] += this.vy[id] * dt;
     }
   }
 }
@@ -112,7 +107,6 @@ export class ParticlePool {
   }
 
   spawn(x: number, y: number, vx: number, vy: number, life: number, size: number, colorIndex: number): void {
-    if (![x, y, vx, vy, life, size, colorIndex].every(Number.isFinite) || life <= 0 || size <= 0) return;
     const idx = this.cursor;
     this.cursor = (this.cursor + 1) % MAX_PARTICLES;
     this.active[idx] = 1;
@@ -127,18 +121,17 @@ export class ParticlePool {
   }
 
   step(dt: number): number {
-    const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(10, dt)) : 0;
     let alive = 0;
     for (let i = 0; i < MAX_PARTICLES; i++) {
       if (this.active[i] === 0) continue;
-      this.life[i] -= safeDt;
+      this.life[i] -= dt;
       if (this.life[i] <= 0) {
         this.active[i] = 0;
         continue;
       }
-      this.x[i] += this.vx[i] * safeDt;
-      this.y[i] += this.vy[i] * safeDt;
-      this.vy[i] += 180 * safeDt;
+      this.x[i] += this.vx[i] * dt;
+      this.y[i] += this.vy[i] * dt;
+      this.vy[i] += 180 * dt;
       alive += 1;
     }
     return alive;

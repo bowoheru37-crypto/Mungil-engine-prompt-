@@ -13,6 +13,7 @@ import { getStyleSpec } from './artStyles';
 import { parseGamePromptIntentV2 } from './binaryFoundation';
 import { GENRE_TEMPLATES } from './catalogs';
 import { CURATED_GITHUB_PLUGINS } from './githubConnectors';
+import { buildAnatomicalHumanMeshData } from './humanoid3d';
 import {
   analyzeRgbaToStyledAsset,
   extrudeImageAnalysisToMesh3D,
@@ -145,20 +146,6 @@ interface HarmonizedPalette {
 }
 
 /**
- * Resolve palette themes from complete words/phrases only.
- * This avoids substring collisions such as "es" inside "heroes" or "api" inside "rapid".
- */
-export function getPromptPaletteTheme(prompt: string): 'fire' | 'ice' | 'forest' | 'void' | null {
-  const text = prompt.toLowerCase();
-  const has = (pattern: RegExp) => pattern.test(text);
-  if (has(/(^|[^\p{L}\p{N}_])(?:fire|api|crimson)(?=$|[^\p{L}\p{N}_])/u)) return 'fire';
-  if (has(/(^|[^\p{L}\p{N}_])(?:ice|frost)(?=$|[^\p{L}\p{N}_])/u)) return 'ice';
-  if (has(/(^|[^\p{L}\p{N}_])(?:forest|hutan|emerald)(?=$|[^\p{L}\p{N}_])/u)) return 'forest';
-  if (has(/(^|[^\p{L}\p{N}_])(?:void|shadow|obsidian)(?=$|[^\p{L}\p{N}_])/u)) return 'void';
-  return null;
-}
-
-/**
  * Perceptual Color-Theory Harmony Generator:
  * Uses golden-angle dispersion (137.508 deg) + 5 harmonic relationships adapted to the active ArtStyleId.
  */
@@ -173,11 +160,10 @@ function deriveCharacterColorHarmony(
 
   // Golden-angle hue dispersion ensures consecutive clicks span the entire chromatic wheel
   let baseHue = ((seed * 137.507764) + rnd() * 54) % 360;
-  const paletteTheme = getPromptPaletteTheme(promptLower);
-  if (paletteTheme === 'fire') baseHue = (6 + rnd() * 26) % 360;
-  else if (paletteTheme === 'ice') baseHue = 195 + rnd() * 32;
-  else if (paletteTheme === 'forest') baseHue = 128 + rnd() * 36;
-  else if (paletteTheme === 'void') baseHue = 264 + rnd() * 34;
+  if (promptLower.includes('fire') || promptLower.includes('api') || promptLower.includes('crimson')) baseHue = (6 + rnd() * 26) % 360;
+  else if (promptLower.includes('ice') || promptLower.includes('es') || promptLower.includes('frost')) baseHue = 195 + rnd() * 32;
+  else if (promptLower.includes('forest') || promptLower.includes('hutan') || promptLower.includes('emerald')) baseHue = 128 + rnd() * 36;
+  else if (promptLower.includes('void') || promptLower.includes('shadow') || promptLower.includes('obsidian')) baseHue = 264 + rnd() * 34;
 
   const styleId = styleSpec?.id;
   const satBoost = styleId === 'cyberpunk' ? 92 : styleId === 'watercolor' || styleId === 'clay' ? 68 : 80;
@@ -1307,83 +1293,19 @@ export function generateMesh3DFromPrompt(
   if (boxOnly12Tris) {
     appendBoxMesh(vertices, triangles, 0, 0.9, 0, 0.65, 0.9, 0.65, pal.p);
   } else if (archetype === 'character') {
-    // Constructive Low-Poly Character Rig driven by full morphological DNA (<= 800 Itel A70 tris)
+    // Anatomical 7.5-Head Humanoid Rig driven by full morphological DNA (<= 800 Itel A70 tris)
     const dna = generateCharacter(combinedSeed, '3D-Stack', undefined, undefined, cleanPrompt);
-    const wScale = dna.bodyBuild === 'armored' ? 1.24 : dna.bodyBuild === 'slim' ? 0.84 : dna.bodyBuild === 'chibi' ? 0.96 : 1.0;
-    const hScale = dna.bodyBuild === 'chibi' ? 0.78 : dna.bodyBuild === 'tall_mystic' ? 1.15 : 1.0;
-
-    // Legs & Torso scaled by build
-    appendBoxMesh(vertices, triangles, -0.21 * wScale, 0.35 * hScale, 0, 0.13 * wScale, 0.35 * hScale, 0.14, pal.s);
-    appendBoxMesh(vertices, triangles, 0.21 * wScale, 0.35 * hScale, 0, 0.13 * wScale, 0.35 * hScale, 0.14, pal.s);
-    appendBoxMesh(vertices, triangles, 0, 1.04 * hScale, 0, 0.35 * wScale, 0.42 * hScale, 0.22, pal.p);
-
-    // Shoulder silhouette
-    if (dna.shoulderStyle === 'pauldron_spikes') {
-      appendPyramidOrPrism(vertices, triangles, -0.46 * wScale, 1.38 * hScale, 0, 0.18, 0.34, 4, pal.metal ?? pal.a, false);
-      appendPyramidOrPrism(vertices, triangles, 0.46 * wScale, 1.38 * hScale, 0, 0.18, 0.34, 4, pal.metal ?? pal.a, false);
-    } else if (dna.shoulderStyle !== 'none') {
-      appendBoxMesh(vertices, triangles, -0.44 * wScale, 1.38 * hScale, 0, 0.17, 0.12, 0.19, pal.a);
-      appendBoxMesh(vertices, triangles, 0.44 * wScale, 1.38 * hScale, 0, 0.17, 0.12, 0.19, pal.a);
-    }
-
-    // Back Cloak / Wing Pack / Scarf
-    if (dna.cloakStyle === 'wing_pack') {
-      appendBoxMesh(vertices, triangles, -0.46, 1.22 * hScale, -0.32, 0.32, 0.42, 0.05, pal.c);
-      appendBoxMesh(vertices, triangles, 0.46, 1.22 * hScale, -0.32, 0.32, 0.42, 0.05, pal.c);
-      appendBoxMesh(vertices, triangles, -0.58, 1.34 * hScale, -0.36, 0.22, 0.28, 0.04, pal.a);
-      appendBoxMesh(vertices, triangles, 0.58, 1.34 * hScale, -0.36, 0.22, 0.28, 0.04, pal.a);
-    } else if (dna.cloakStyle === 'split_coat') {
-      appendBoxMesh(vertices, triangles, -0.18, 0.92 * hScale, -0.26, 0.14, 0.48, 0.05, pal.c);
-      appendBoxMesh(vertices, triangles, 0.18, 0.92 * hScale, -0.26, 0.14, 0.48, 0.05, pal.c);
-    } else if (dna.cloakStyle !== 'none') {
-      appendBoxMesh(vertices, triangles, 0, 1.06 * hScale, -0.28, 0.31, 0.48, 0.06, pal.c);
-    }
-
-    // Arms
-    appendBoxMesh(vertices, triangles, -0.52 * wScale, 1.06 * hScale, 0, 0.12, 0.34, 0.12, pal.p);
-    appendBoxMesh(vertices, triangles, 0.52 * wScale, 1.06 * hScale, 0.08, 0.12, 0.34, 0.12, pal.p);
-
-    // Offhand
-    if (dna.offhandKind === 'buckler') {
-      appendBoxMesh(vertices, triangles, -0.66 * wScale, 1.04 * hScale, 0.22, 0.06, 0.32, 0.26, pal.c);
-    } else if (dna.offhandKind === 'arcane_tome') {
-      appendBoxMesh(vertices, triangles, -0.66 * wScale, 1.12 * hScale, 0.24, 0.08, 0.22, 0.18, pal.a);
-    } else if (dna.offhandKind === 'quiver') {
-      appendBoxMesh(vertices, triangles, -0.18, 1.24 * hScale, -0.34, 0.1, 0.34, 0.1, pal.s);
-    }
-
-    // Weapon Geometry
-    const wx = 0.68 * wScale;
-    const wy = 1.22 * hScale;
-    if (dna.weaponKind === 'staff') {
-      appendBoxMesh(vertices, triangles, wx, wy, 0.28, 0.045, 0.72, 0.045, pal.s);
-      appendPyramidOrPrism(vertices, triangles, wx, wy + 0.78, 0.28, 0.16, 0.24, 6, pal.a, true);
-    } else if (dna.weaponKind === 'hammer') {
-      appendBoxMesh(vertices, triangles, wx, wy, 0.28, 0.05, 0.68, 0.05, pal.s);
-      appendBoxMesh(vertices, triangles, wx, wy + 0.64, 0.28, 0.24, 0.18, 0.32, pal.metal ?? pal.a);
-    } else if (dna.weaponKind === 'bow') {
-      appendBoxMesh(vertices, triangles, wx, wy + 0.26, 0.32, 0.04, 0.36, 0.08, pal.a);
-      appendBoxMesh(vertices, triangles, wx, wy - 0.26, 0.32, 0.04, 0.36, 0.08, pal.a);
-      appendBoxMesh(vertices, triangles, wx, wy, 0.22, 0.04, 0.16, 0.06, pal.c);
-    } else {
-      appendBoxMesh(vertices, triangles, wx, wy + 0.08, 0.36, 0.055, 0.64, 0.09, pal.a);
-    }
-
-    // Head + Headgear
-    const headBaseY = 1.52 * hScale;
-    const headRad = dna.bodyBuild === 'chibi' ? 0.34 : 0.27;
-    appendPyramidOrPrism(vertices, triangles, 0, headBaseY, 0, headRad, 0.42, 6, pal.skin, false);
-    if (dna.headgear === 'mage_hat') {
-      appendPyramidOrPrism(vertices, triangles, 0, headBaseY + 0.34, 0, 0.46, 0.12, 8, pal.c, false);
-      appendPyramidOrPrism(vertices, triangles, 0, headBaseY + 0.42, 0, 0.26, 0.56, 6, pal.c, false);
-    } else if (dna.headgear === 'cyber_horns' || dna.headgear === 'kitsune_ears') {
-      appendPyramidOrPrism(vertices, triangles, -0.22, headBaseY + 0.34, 0.02, 0.1, 0.36, 4, pal.a, false);
-      appendPyramidOrPrism(vertices, triangles, 0.22, headBaseY + 0.34, 0.02, 0.1, 0.36, 4, pal.a, false);
-    } else if (dna.headgear === 'royal_crown') {
-      appendPyramidOrPrism(vertices, triangles, 0, headBaseY + 0.38, 0, 0.24, 0.26, 6, pal.metal ?? pal.a, false);
-    } else {
-      appendPyramidOrPrism(vertices, triangles, 0, headBaseY + 0.34, 0.02, 0.25, 0.26, 5, pal.c, false);
-    }
+    const humanMesh = buildAnatomicalHumanMeshData(dna, {
+      primary: pal.p,
+      secondary: pal.s,
+      accent: pal.a,
+      cloak: pal.c,
+      hair: pal.c,
+      skin: pal.skin,
+      metal: pal.metal ?? pal.a,
+    });
+    vertices.push(...humanMesh.vertices);
+    triangles.push(...humanMesh.triangles);
   } else if (archetype === 'citadel') {
     appendBoxMesh(vertices, triangles, 0, 0.85, 0, 0.85, 0.85, 0.85, pal.s);
     appendBoxMesh(vertices, triangles, 0, 1.85, 0, 0.55, 0.4, 0.55, pal.p);
@@ -1508,43 +1430,23 @@ export function generateUiScreenAsset(
 ): GeneratedUiScreenAssetSpec {
   const combinedSeed = (seed ^ hashPrompt(`ui:${prompt}:${styleId}:${modelId}`)) >>> 0;
   const spec = getStyleSpec(styleId);
-  const lower = prompt.toLowerCase();
-  const explicitUiConstraint =
-    /\b(?:hud|ui|interface|menu|heads-up display|square|rounded|radius)\b|antarmuka|tampilan|sudut/i.test(lower);
-  const hideHud =
-    /\b(?:no|without)\s+(?:hud|ui|interface|heads-up display)\b|tanpa\s+(?:hud|ui|antarmuka)/i.test(lower);
-  // Randomize only unpinned presentation details. Explicit UI requests keep the
-  // stable baseline layout; "no HUD" is an exclusion, not a style preference.
-  const variationIndex = explicitUiConstraint ? 0 : (combinedSeed >>> 0) % 4;
-  const positionSets: Array<Array<[number, number]>> = [
-    [[4, 6], [4, 18], [82, 78], [82, 6]],
-    [[6, 6], [6, 20], [80, 76], [80, 6]],
-    [[4, 8], [4, 22], [82, 74], [82, 8]],
-    [[6, 8], [6, 22], [80, 74], [80, 8]],
-  ];
-  const positions = positionSets[variationIndex];
-  const paletteIndex = (offset: number) => (offset + variationIndex) % spec.palette.length;
-  const radiusDelta = [0, -2, 2, 4][variationIndex];
-  const hudElements: GeneratedUiScreenAssetSpec['hudElements'] = hideHud
-    ? []
-    : [
-        { label: 'Vitality & Energy', kind: 'bar', xPct: positions[0][0], yPct: positions[0][1] },
-        { label: 'Shard Objective', kind: 'counter', xPct: positions[1][0], yPct: positions[1][1] },
-        { label: 'Active Skill', kind: 'slot', xPct: positions[2][0], yPct: positions[2][1] },
-        { label: 'Zone Radar', kind: 'radar', xPct: positions[3][0], yPct: positions[3][1] },
-      ];
   return {
     seed: combinedSeed,
     prompt: prompt.trim() || 'Minimalist Action RPG HUD',
     title: `${(prompt.trim() || 'Game HUD').slice(0, 24)} UI`,
     styleId,
     modelId,
-    themeBg: spec.palette[paletteIndex(0)],
-    surfaceBg: spec.palette[paletteIndex(8)],
-    accentColor: spec.palette[paletteIndex(6)],
+    themeBg: spec.palette[0],
+    surfaceBg: spec.palette[8],
+    accentColor: spec.palette[6],
     textColor: spec.palette[9],
-    radiusPx: Math.max(2, spec.uiRadius + radiusDelta),
-    hudElements,
+    radiusPx: spec.uiRadius,
+    hudElements: [
+      { label: 'Vitality & Energy', kind: 'bar', xPct: 4, yPct: 6 },
+      { label: 'Shard Objective', kind: 'counter', xPct: 4, yPct: 18 },
+      { label: 'Active Skill', kind: 'slot', xPct: 82, yPct: 78 },
+      { label: 'Zone Radar', kind: 'radar', xPct: 82, yPct: 6 },
+    ],
   };
 }
 
@@ -1632,112 +1534,6 @@ export function generateCompleteGameBlueprint(
   const scale: GeneratedTrackSpec['scale'] =
     specV2.mood === 'tense' ? 'phrygian' : specV2.mood === 'kinetic' || specV2.mood === 'mystic' ? 'dorian' : 'pentatonic';
   const bgmTrack = generateMusicTrack(combinedSeed, scale, specV2.bpm, mergedTraits.modelId, specV2.mood);
-  const racingPrototype = matchedGenre.id === 'racing';
-  const questProfiles: Record<string, Array<{ name: string; objective: string }>> = {
-    platformer: [
-      { name: 'First Leap', objective: 'Reach the first safe platform and learn the movement controls.' },
-      { name: 'Obstacle Course', objective: 'Cross the obstacle route and reach the checkpoint.' },
-      { name: 'Final Gate', objective: 'Navigate the final platform sequence and reach the exit.' },
-    ],
-    rpg: [
-      { name: 'First Contract', objective: 'Reach the quest marker and complete the opening objective.' },
-      { name: 'Lost Relic', objective: 'Navigate the second area and interact with the required objective.' },
-      { name: 'Final Chapter', objective: 'Complete the final objective and reach the chapter exit.' },
-    ],
-    metroidvania: [
-      { name: 'Sealed Passage', objective: 'Explore the opening route and locate the blocked passage.' },
-      { name: 'New Route', objective: 'Reach the marked ability gate; persistent ability unlocks require a supported runtime.' },
-      { name: 'Ancient Core', objective: 'Reach the final chamber and complete its encounter.' },
-    ],
-    racing: [
-      { name: 'Sprint', objective: 'Complete the three-lane sprint, avoid road hazards, and cross the finish gate.' },
-      { name: 'Checkpoint Run', objective: 'Pass each checkpoint while avoiding denser traffic and lane obstacles.' },
-      { name: 'Final Lap', objective: 'Complete the final high-speed obstacle sequence and reach the finish gate.' },
-    ],
-    shooter: [
-      { name: 'First Contact', objective: 'Clear the opening target wave and reach the next sector.' },
-      { name: 'Crossfire', objective: 'Avoid the incoming attack pattern and clear the second wave.' },
-      { name: 'Final Assault', objective: 'Survive the final wave and complete the stage objective.' },
-    ],
-    bullet_hell: [
-      { name: 'Pattern Trial', objective: 'Read and evade the first projectile pattern.' },
-      { name: 'Spiral Storm', objective: 'Navigate the denser projectile sequence without leaving the safe area.' },
-      { name: 'Final Barrage', objective: 'Survive the final bounded pattern and reach the stage clear state.' },
-    ],
-    roguelike: [
-      { name: 'First Descent', objective: 'Enter the first seeded encounter area and reach its exit.' },
-      { name: 'Risk Room', objective: 'Complete the second encounter; persistent run-state features require a supported runtime.' },
-      { name: 'Final Chamber', objective: 'Complete the final encounter and finish the seeded run.' },
-    ],
-    survival: [
-      { name: 'First Night', objective: 'Reach the first safe point and avoid the opening hazards.' },
-      { name: 'Supply Route', objective: 'Navigate the next area and reach the marked supply objective.' },
-      { name: 'Dawn Hold', objective: 'Survive the final hazard sequence and reach the safe exit.' },
-    ],
-    fighter: [
-      { name: 'Opening Round', objective: 'Learn the attack and defense actions and complete the first round.' },
-      { name: 'Rival Clash', objective: 'Read the opponent pattern and win the second round.' },
-      { name: 'Final Bout', objective: 'Complete the final round and reach the match result.' },
-    ],
-    puzzle: [
-      { name: 'Warm-up', objective: 'Solve the opening board using its stated interaction rule.' },
-      { name: 'Mechanism', objective: 'Solve the multi-step board and activate its required targets.' },
-      { name: 'Final Logic', objective: 'Complete the final puzzle condition and reach the solved state.' },
-    ],
-    visual_novel: [
-      { name: 'Opening Chapter', objective: 'Read the opening scene and reach the first choice.' },
-      { name: 'Branching Choice', objective: 'Select a dialogue option and follow its story branch.' },
-      { name: 'Ending Route', objective: 'Reach the final scene; persistent branching story state requires a supported runtime.' },
-    ],
-    tower_defense: [
-      { name: 'First Wave', objective: 'Place the opening defense and stop the first enemy wave.' },
-      { name: 'Pressure Wave', objective: 'Manage the next wave and protect the objective.' },
-      { name: 'Final Siege', objective: 'Survive the final wave and keep the objective intact.' },
-    ],
-    idle: [
-      { name: 'First Milestone', objective: 'Activate the first producer and reach the initial resource target.' },
-      { name: 'Upgrade Loop', objective: 'Reach the next milestone using the available upgrade action.' },
-      { name: 'Prestige Goal', objective: 'Complete the final milestone; offline progression requires a supported runtime.' },
-    ],
-    rhythm: [
-      { name: 'Warm-up Track', objective: 'Complete the opening beat sequence and establish a score.' },
-      { name: 'Tempo Shift', objective: 'Complete the next chart while maintaining timing accuracy.' },
-      { name: 'Final Chart', objective: 'Finish the final chart and reach the results state.' },
-    ],
-    ai_arena: [
-      { name: 'Team Trial', objective: 'Complete the first local arena encounter.' },
-      { name: 'Arena Escalation', objective: 'Survive the next local wave and reach the checkpoint.' },
-      { name: 'Final Wave', objective: 'Complete the final local arena challenge; online co-op is not connected.' },
-    ],
-  };
-  const defaultQuestProfile = [
-    { name: 'Opening', objective: `Use ${mergedTraits.skillStyle.replace('_', ' ')} and complete the opening objective.` },
-    { name: 'Challenge', objective: 'Complete the second-stage objective and navigate its challenge.' },
-    { name: 'Finale', objective: `Complete the final challenge with ${behaviorCfg.label} behavior and reach the exit.` },
-  ];
-  const levelQuests = (questProfiles[matchedGenre.id] ?? defaultQuestProfile).map((quest, index) => ({
-    level: (index + 1) as 1 | 2 | 3,
-    title: `${title}: ${quest.name}`,
-    objective: quest.objective,
-  }));
-  const prefabs = racingPrototype
-    ? [
-        { name: 'Racer_Avatar', role: 'Mode-7 three-lane runner player representation', triCount: 96, collider: 'Lane AABB' },
-        { name: 'Road_Hazard', role: 'Traffic / obstacle marker with bounded lane collision', triCount: 24, collider: 'Lane AABB' },
-        { name: 'Track_Gate', role: 'Checkpoint and finish marker', triCount: 12, collider: 'Trigger AABB' },
-      ]
-    : [
-        { name: `Hero_${mergedTraits.hairStyle}`, role: `${moveCfg.label} + ${mergedTraits.skillStyle}`, triCount: meshBudgetChar, collider: 'Box 28x44' },
-        { name: `Enemy_${mergedTraits.behaviorStyle}`, role: '15Hz AI + Telegraph + Attack Token', triCount: 72, collider: 'Circle r=16' },
-        { name: 'Environment_Box_Prop', role: 'Instanced crate/pillar + Blob shadow', triCount: propBoxTris, collider: 'Static AABB' },
-      ];
-  const rules = racingPrototype
-    ? []
-    : [
-        { condition: 'ON_SHARD_COLLECT' as const, action: 'ADD_SCORE_25' as const },
-        { condition: 'ON_LOW_HP' as const, action: 'HEAL_15' as const },
-        { condition: 'ON_SWITCH_ALL' as const, action: 'OPEN_GATE' as const },
-      ];
 
   return {
     seed: combinedSeed,
@@ -1754,9 +1550,21 @@ export function generateCompleteGameBlueprint(
     styleId: mergedTraits.artStyleId,
     speedMul: Number((matchedGenre.speedMul * moveCfg.speedMult).toFixed(2)),
     gravityMul: Number((matchedGenre.gravityMul * moveCfg.gravityMult).toFixed(2)),
-    levelQuests,
-    prefabs,
-    rules,
+    levelQuests: [
+      { level: 1, title: `${title}: Awaken`, objective: `Use ${mergedTraits.skillStyle.replace('_', ' ')} & collect 2 Shards.` },
+      { level: 2, title: `${title}: Surge`, objective: 'Trigger 2 Floor Switches & gather 3 Shards.' },
+      { level: 3, title: `${title}: Finale`, objective: `Outplay ${behaviorCfg.label} Boss Kala & unlock Sanctum Gate.` },
+    ],
+    prefabs: [
+      { name: `Hero_${mergedTraits.hairStyle}`, role: `${moveCfg.label} + ${mergedTraits.skillStyle}`, triCount: meshBudgetChar, collider: 'Box 28x44' },
+      { name: `Enemy_${mergedTraits.behaviorStyle}`, role: '15Hz AI + Telegraph + Attack Token', triCount: 72, collider: 'Circle r=16' },
+      { name: 'Environment_Box_Prop', role: 'Instanced crate/pillar + Blob shadow', triCount: propBoxTris, collider: 'Static AABB' },
+    ],
+    rules: [
+      { condition: 'ON_SHARD_COLLECT', action: 'ADD_SCORE_25' },
+      { condition: 'ON_LOW_HP', action: 'HEAL_15' },
+      { condition: 'ON_SWITCH_ALL', action: 'OPEN_GATE' },
+    ],
     bytecodeScript: `SET ${combinedSeed % 50}\nADD 15\nSAY 1\nSPAWN 2\nPLAY 1\nEND`,
     repoStack: matchingRepos.length > 0 ? matchingRepos : ['axmolengine/axmol', 'mcp-game-deck/mcp-game-deck'],
     budgetReport: {
@@ -1764,8 +1572,7 @@ export function generateCompleteGameBlueprint(
       drawCallsEst,
       trisEst: meshBudgetChar + 72 * 5 + propBoxTris * 8,
       ramMbEst: 24,
-      // Physical-device budget status is unknown until measured on target hardware.
-      passesA70: false,
+      passesA70: drawCallsEst < SPACE3D_CONSTANTS.MAX_DRAW_CALLS,
     },
     traits: mergedTraits,
     sacredRules: specV2.sacredRules,

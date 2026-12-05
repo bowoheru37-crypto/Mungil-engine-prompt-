@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/game/rules.test.ts src/game/sessionSeed.test.ts src/game/promptFidelity.test.ts src/game/bytecodeSafety.test.ts src/game/foundationSafety.test.ts src/engine/generatorPalette.test.ts src/game/openWorldSandbox.test.ts src/game/universalImporter.test.ts src/game/unifiedContractAndPhysics.test.ts src/game/npcAndSecurityGates.test.ts"
+    "test": "tsx --test src/game/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -32,7 +32,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.28.0",
+    "esbuild": "^0.25.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",

@@ -12,13 +12,14 @@ import {
   MOVEMENT_STYLE_OPTIONS,
   SKILL_STYLE_OPTIONS,
 } from '../engine/traitOptions';
-import type { GameResourceStats, GeneratedGddPlan, PromptGenerationTraits } from '../engine/types';
+import type { DirectorCreativePlan, GameResourceStats, GeneratedGddPlan, PromptGenerationTraits } from '../engine/types';
 
 interface LoadingScreenProps {
   promptText: string;
   gameTitle: string;
   traits: PromptGenerationTraits;
   gdd?: GeneratedGddPlan | null;
+  directorPlan?: DirectorCreativePlan | null;
   onCancel: () => void;
 }
 
@@ -29,7 +30,7 @@ const BUILD_STAGES = [
   { id: 'quarantine', label: 'Auto-optimizing draw calls, tris & Itel A70 budget', pct: 100 },
 ];
 
-export function LoadingScreen({ promptText, gameTitle, traits, gdd, onCancel }: LoadingScreenProps) {
+export function LoadingScreen({ promptText, gameTitle, traits, gdd, directorPlan, onCancel }: LoadingScreenProps) {
   const [stageIdx, setStageIdx] = useState(0);
   const [resourceStats, setResourceStats] = useState<GameResourceStats | null>(null);
 
@@ -73,7 +74,7 @@ export function LoadingScreen({ promptText, gameTitle, traits, gdd, onCancel }: 
 
         <h1 className="mt-3 text-xl font-extrabold tracking-tight text-(--text) sm:text-2xl">{gameTitle}</h1>
         <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-(--muted) sm:text-sm">
-          {gdd?.synopsis ?? (promptText.trim() || 'Action platformer world forged with procedural assets')}
+          {directorPlan?.storyPlot ?? gdd?.synopsis ?? (promptText.trim() || 'Action platformer world forged with procedural assets')}
         </p>
 
         {/* Smooth Progress Track */}
@@ -134,6 +135,14 @@ export function LoadingScreen({ promptText, gameTitle, traits, gdd, onCancel }: 
                 {gdd ? gdd.targetEngineStack.slice(0, 3).join(' · ') : `${assetSummary.loadedCount} loaded`}
               </div>
             </div>
+          </div>
+        )}
+
+        {directorPlan && (
+          <div className="mt-3 rounded-xl border border-(--border) bg-(--surface-2) px-3 py-2 text-[11px] text-(--muted)">
+            <strong className="text-(--text)">Director:</strong> {directorPlan.directorPersona} ·{' '}
+            <strong className="text-(--text)">Shader:</strong> {directorPlan.vfxShader.name} ·{' '}
+            <strong className="text-(--text)">Dubbing:</strong> {directorPlan.dubbingRequired ? 'Enabled' : 'SFX/BGM Only'}
           </div>
         )}
 

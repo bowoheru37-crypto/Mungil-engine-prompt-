@@ -1,13 +1,14 @@
-import { BookOpen, Globe, Play, Sparkles, Trash2, Upload, Volume2, VolumeX, Wrench } from 'lucide-react';
+import { BookOpen, Globe, Play, Search, Sparkles, Trash2, Upload, Volume2, VolumeX, Wand2, Wrench } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { drawBowoCharacter, drawEnemyEntity, drawGateAsset, drawGroundTile, drawTreeAsset, getStyleSpec } from '../engine/artStyles';
 import { soundEngine } from '../engine/audio';
 import { parseGamePromptIntentV2 } from '../engine/binaryFoundation';
-import { searchEngineAndAssetReferences } from '../engine/gameForgePipeline';
+import { evaluateConditionalDubbing, searchEngineAndAssetReferences } from '../engine/gameForgePipeline';
 import { generateCharacter } from '../engine/generators';
 import { LANGUAGE_NAMES, t } from '../engine/i18n';
 import { renderMode7Horizon, renderRaycastCorridor } from '../engine/pseudo3d';
+import { searchTop50EngineReferences } from '../engine/top50Engines';
 import {
   ART_STYLE_SHORT_OPTIONS,
   BEHAVIOR_STYLE_OPTIONS,
@@ -52,7 +53,6 @@ interface LandingPageProps {
   onContinueSaved?: () => void;
   onGenerateGame: () => void;
   onStartPlay: () => void;
-  onLaunchOpenWorld?: (dim: '3d' | '2.5d' | '2d') => void;
   onOpenEditor: (tab?: EditorGeneratorTab) => void;
   userLibrary: PublishedGameEntry[];
   publicLibrary: PublishedGameEntry[];
@@ -83,7 +83,6 @@ export function LandingPage({
   onContinueSaved,
   onGenerateGame,
   onStartPlay,
-  onLaunchOpenWorld,
   onOpenEditor,
   userLibrary,
   publicLibrary,
@@ -97,13 +96,88 @@ export function LandingPage({
   const [poseIdx, setPoseIdx] = useState(0);
   const [libraryTab, setLibraryTab] = useState<'public' | 'user'>('public');
   const [expandedGddId, setExpandedGddId] = useState<string | null>(null);
+  const [directorBusy, setDirectorBusy] = useState(false);
+  const [directorBrief, setDirectorBrief] = useState<{
+    text: string;
+    sources: Array<{ title: string; uri: string }>;
+  } | null>(null);
+  const [directorNote, setDirectorNote] = useState('');
 
   const parsedIntent = useMemo(() => parseGamePromptIntentV2(promptText, traits), [promptText, traits]);
   const liveRefMatch = useMemo(() => searchEngineAndAssetReferences(promptText, traits), [promptText, traits]);
+  const top50Match = useMemo(() => searchTop50EngineReferences(promptText, traits), [promptText, traits]);
+  const dubbingCheck = useMemo(
+    () => evaluateConditionalDubbing(promptText, parsedIntent.genreId),
+    [parsedIntent.genreId, promptText]
+  );
   const livePreviewChar = useMemo(() => {
     if (customCharacter) return customCharacter;
     return generateCharacter(404, preview3D ? '3D-Stack' : '2D', undefined, traits, promptText);
   }, [customCharacter, preview3D, promptText, traits]);
+
+  const handleDirectorResearch = async () => {
+    setDirectorBusy(true);
+    setDirectorNote('');
+    soundEngine.playSfx('ui_click');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const resp = await fetch('/api/ai/director', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: promptText,
+          artStyleId: traits.artStyleId,
+          genreId: parsedIntent.genreId,
+        }),
+        signal: controller.signal,
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        directorSummary?: string;
+        direction?: {
+          uniqueTitle?: string;
+          directorPersona?: string;
+          storyPlot?: string;
+          funLoopTwist?: string;
+          vfxIdea?: string;
+          dubbingRequired?: boolean;
+        };
+        groundingSources?: Array<{ title: string; uri: string }>;
+      };
+      const dirSummary =
+        json.directorSummary ||
+        (json.direction
+          ? [
+              json.direction.uniqueTitle ? `${json.direction.uniqueTitle}` : null,
+              json.direction.directorPersona ? `(${json.direction.directorPersona})` : null,
+              json.direction.storyPlot,
+              json.direction.funLoopTwist ? `Loop: ${json.direction.funLoopTwist}` : null,
+              json.direction.vfxIdea ? `VFX: ${json.direction.vfxIdea}` : null,
+            ]
+              .filter(Boolean)
+              .join(' — ')
+          : '');
+      if (!resp.ok || !json.ok || !dirSummary) {
+        setDirectorNote(
+          json.error || `Offline AI Director active · Conditional Dubbing: ${dubbingCheck.required ? 'ON' : 'SKIP'} (${dubbingCheck.reason})`
+        );
+        return;
+      }
+      setDirectorBrief({
+        text: dirSummary,
+        sources: Array.isArray(json.groundingSources) ? json.groundingSources : [],
+      });
+    } catch {
+      setDirectorNote(
+        `Offline AI Director ready · Top match: ${top50Match[0]?.engine.name ?? 'Godot 4'} · Dubbing: ${dubbingCheck.required ? 'ON' : 'OFF'}`
+      );
+    } finally {
+      clearTimeout(timer);
+      setDirectorBusy(false);
+    }
+  };
 
   // Enter outside inputs launches gameplay/generation cleanly
   useEffect(() => {
@@ -210,6 +284,13 @@ export function LandingPage({
           <nav className="hidden items-center gap-5 text-xs font-semibold text-(--muted) md:flex">
             <button
               type="button"
+              onClick={() => onOpenEditor('wizard')}
+              className="whitespace-nowrap shrink-0 text-(--accent) hover:underline"
+            >
+              Wizard Manual
+            </button>
+            <button
+              type="button"
               onClick={() => onOpenEditor('image')}
               className="whitespace-nowrap shrink-0 hover:text-(--text)"
             >
@@ -310,57 +391,52 @@ export function LandingPage({
                 className="w-full resize-none rounded-xl border border-(--border) bg-(--surface-2) p-3 text-sm text-(--text) outline-none focus:border-(--accent)"
               />
 
-              {/* Scenario Quick Fillers + Open World Sandboxes */}
-              <div className="mt-3 flex flex-wrap gap-2">
-                {onLaunchOpenWorld && (
-                  <>
+              {/* Scenario Quick Fillers + AI Director Grounding */}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-2">
+                  {PROMPT_SCENARIO_PRESETS.map((preset) => (
                     <button
+                      key={preset.id}
                       type="button"
                       onClick={() => {
                         soundEngine.playSfx('ui_click');
-                        onLaunchOpenWorld('3d');
+                        setPromptText(preset.prompt);
+                        setTraits({ ...traits, ...preset.traits });
                       }}
-                      className="touch-btn rounded-xl border border-amber-400/60 bg-amber-400/15 px-3 py-1.5 text-xs font-extrabold text-amber-300 transition hover:bg-amber-400/25"
+                      className="touch-btn rounded-xl border border-(--border) bg-(--surface-2) px-3 py-1.5 text-xs font-semibold text-(--text) transition hover:border-(--accent)"
                     >
-                      Open World 3D Sandbox
+                      {preset.label}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundEngine.playSfx('ui_click');
-                        onLaunchOpenWorld('2.5d');
-                      }}
-                      className="touch-btn rounded-xl border border-sky-400/50 bg-sky-400/15 px-3 py-1.5 text-xs font-extrabold text-sky-300 transition hover:bg-sky-400/25"
-                    >
-                      Open World 2.5D Sandbox
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundEngine.playSfx('ui_click');
-                        onLaunchOpenWorld('2d');
-                      }}
-                      className="touch-btn rounded-xl border border-emerald-400/50 bg-emerald-400/15 px-3 py-1.5 text-xs font-extrabold text-emerald-300 transition hover:bg-emerald-400/25"
-                    >
-                      Open World 2D Sandbox
-                    </button>
-                  </>
-                )}
-                {PROMPT_SCENARIO_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => {
-                      soundEngine.playSfx('ui_click');
-                      setPromptText(preset.prompt);
-                      setTraits({ ...traits, ...preset.traits });
-                    }}
-                    className="touch-btn rounded-xl border border-(--border) bg-(--surface-2) px-3 py-1.5 text-xs font-semibold text-(--text) transition hover:border-(--accent)"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={directorBusy}
+                  onClick={() => void handleDirectorResearch()}
+                  className="touch-btn inline-flex items-center gap-1.5 rounded-xl border border-(--border) bg-(--surface-2) px-3 py-1.5 text-xs font-bold text-(--accent) hover:border-(--accent) disabled:opacity-50"
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  <span>{directorBusy ? 'Researching...' : 'AI Director Grounding'}</span>
+                </button>
               </div>
+
+              {(directorBrief || directorNote) && (
+                <div className="mt-3 rounded-xl border border-(--border) bg-(--surface-2) p-3 text-xs leading-relaxed">
+                  {directorBrief ? (
+                    <>
+                      <div className="font-bold text-(--text)">AI Director Reference Brief</div>
+                      <p className="mt-1 whitespace-pre-line text-(--muted)">{directorBrief.text}</p>
+                      {directorBrief.sources.length > 0 && (
+                        <div className="mt-1.5 text-[11px] text-(--accent)">
+                          Sources: {directorBrief.sources.slice(0, 3).map((s) => s.title).join(' · ')}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="text-(--muted)">{directorNote}</div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* 7-Trait Parameter Matrix */}
@@ -518,6 +594,18 @@ export function LandingPage({
                 type="button"
                 onClick={() => {
                   soundEngine.playSfx('ui_tab');
+                  onOpenEditor('wizard');
+                }}
+                className="touch-btn inline-flex items-center justify-center gap-2 rounded-xl border border-(--border) bg-(--surface) px-4 py-3 text-xs font-bold text-(--text) hover:border-(--accent)"
+              >
+                <Wand2 className="h-4 w-4 text-(--accent)" />
+                <span>Manual Wizard</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playSfx('ui_tab');
                   onOpenEditor('image');
                 }}
                 className="touch-btn inline-flex items-center justify-center gap-2 rounded-xl border border-(--border) bg-(--surface) px-4 py-3 text-xs font-bold text-(--text) hover:border-(--accent)"
@@ -628,11 +716,15 @@ export function LandingPage({
                     .join(' · ')}
                 </div>
                 <div className="mt-1 text-[11px] text-(--muted)">
+                  Top 50 Refs: {top50Match.slice(0, 3).map((m) => m.engine.name).join(' · ')}
+                </div>
+                <div className="mt-1 text-[11px] text-(--muted)">
                   Assets ({liveRefMatch.assets.length}):{' '}
                   {liveRefMatch.assets
                     .slice(0, 3)
                     .map((a) => `${a.dimension.toUpperCase()} ${a.engineFamily.toUpperCase()}`)
-                    .join(' · ')}
+                    .join(' · ')}{' '}
+                  · Dubbing: {dubbingCheck.required ? 'Conditional ON' : 'SFX/BGM Only'}
                 </div>
               </div>
             </div>
@@ -724,6 +816,20 @@ export function LandingPage({
                         <div className="mt-3 space-y-1.5 rounded-lg border border-(--border) bg-(--surface) p-2.5 text-[11px] text-(--muted)">
                           <div className="font-bold text-(--text)">GDD Core Loop</div>
                           <div>{entry.gdd.coreLoop}</div>
+                          {entry.directorPlan && (
+                            <>
+                              <div>
+                                <strong className="text-(--text)">Director:</strong> {entry.directorPlan.directorPersona}
+                              </div>
+                              <div>
+                                <strong className="text-(--text)">Story &amp; Twist:</strong> {entry.directorPlan.storyPlot}
+                              </div>
+                              <div>
+                                <strong className="text-(--text)">VFX &amp; Dubbing:</strong> {entry.directorPlan.vfxShader.name} ·{' '}
+                                {entry.directorPlan.dubbingRequired ? 'Dubbing Enabled' : 'No Dubbing Needed'}
+                              </div>
+                            </>
+                          )}
                           <div>
                             <strong className="text-(--text)">HUD &amp; AI:</strong> {entry.gdd.hudSpec.layoutPreset} ·{' '}
                             {entry.gdd.aiSpec.companionAi}

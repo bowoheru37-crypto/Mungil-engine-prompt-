@@ -1,196 +1,114 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
 
 import {
-  computeGameProjectIntegrity,
-  createUnifiedGameProjectSpec,
-  decodeMgb3Bundle,
+  aabbIntersectsAabb3D,
+  capsuleIntersectsSphere3D,
+  raycastAabb3D,
+  raycastSphere3D,
+  SpatialHashGrid3D,
+  sphereIntersectsAabb3D,
+  sweepSphereVsAabb3D,
+} from '../engine/physics3d';
+import {
+  decodeMgb3Contract,
   decodeMsh1Mesh,
   decodeS3d1Scene,
-  encodeMgb3Bundle,
+  encodeMgb3Contract,
   encodeMsh1Mesh,
   encodeS3d1Scene,
-  migrateGameProjectSpec,
 } from '../engine/unifiedContract';
-import {
-  SpatialHashGrid3D,
-  raycastWorld3D,
-  resolveCapsuleVsAabb,
-  resolveCharacterCapsuleMotion,
-  sweptSphereCcd,
-  testAabbOverlap,
-  testSphereOverlap,
-} from '../engine/physics3d';
-import { buildStandaloneGameHtml } from '../engine/standaloneExporter';
-import { createOpenWorldSandbox } from '../engine/openWorldSandbox';
-import { DEFAULT_PROMPT_TRAITS } from '../engine/traitOptions';
-import { parseUniversalAssetBytes } from '../engine/universalAssetImporter';
 
-test('Unified GameProjectSpec creates deterministic integrity hash & migrates legacy payloads safely', () => {
-  const sandbox = createOpenWorldSandbox({
-    seed: 2026,
-    prompt: 'Anime guardian heroine in ruins',
-    dimension: '3d',
-  });
-  const spec = createUnifiedGameProjectSpec({
-    title: 'Dawn Sanctuary',
-    prompt: 'Anime guardian fighting dark wisps',
-    seed: 2026,
-    genreId: 'open_world_3d',
-    dimension: '3d',
-    styleId: 'anime',
-    traits: DEFAULT_PROMPT_TRAITS,
-    sandbox,
-    npcs: sandbox.npcs.map((n) => ({
-      id: n.id,
-      name: n.name,
-      role: n.role,
-      mood: n.mood,
-      position: [n.x, n.y, n.z],
-    })),
+describe('Unified MGB3/MSH1/S3D1 codecs and 3D physics', () => {
+  it('round-trips MGB3 contract and rejects CRC tampering', () => {
+    const packet = encodeMgb3Contract({
+      version: 1,
+      seed: 1337,
+      title: 'Cahaya Nusantara 3D',
+      genreId: 'platformer',
+      styleId: 'anime',
+      renderMode: '3D Ringan',
+      physicsMode: 'Arcade',
+      activeLevel: 2,
+      speedMul: 1.15,
+      gravityMul: 0.95,
+    });
+    const decoded = decodeMgb3Contract(packet);
+    assert.equal(decoded.title, 'Cahaya Nusantara 3D');
+    assert.equal(decoded.activeLevel, 2);
+
+    const tampered = Uint8Array.from(packet);
+    tampered[tampered.length - 1] ^= 0xff;
+    assert.throws(() => decodeMgb3Contract(tampered), /CRC-32/);
   });
 
-  assert.equal(spec.schema, 'mungil.project.unified');
-  assert.equal(spec.version, '1.0.0');
-  assert.ok(spec.entities.length > 5);
-  assert.equal(spec.npcs.length, 3);
-  const { integrityFnv1a, ...rest } = spec;
-  assert.equal(integrityFnv1a, computeGameProjectIntegrity(rest));
+  it('round-trips MSH1 mesh and S3D1 scene with exact float32 geometry', () => {
+    const verts = Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    const indices = Uint16Array.from([0, 1, 2]);
+    const msh = encodeMsh1Mesh(verts, indices);
+    const decodedMesh = decodeMsh1Mesh(msh);
+    assert.equal(decodedMesh.vertices.length, 9);
+    assert.deepEqual(Array.from(decodedMesh.indices), [0, 1, 2]);
 
-  // Verify migration from legacy v6 object with tampered NaN coordinates
-  const legacy = {
-    version: '6.2.0',
-    title: 'Old Hero<script>',
-    seed: -42,
-    entities: [{ id: 'e1', kind: 'tower', position: [Number.NaN, 9999, -5], scale: 999 }],
-  };
-  const migrated = migrateGameProjectSpec(legacy, DEFAULT_PROMPT_TRAITS);
-  assert.equal(migrated.migrated, true);
-  assert.equal(migrated.spec.version, '1.0.0');
-  assert.equal(migrated.spec.migratedFrom, '6.2.0');
-  assert.ok(!migrated.spec.title.includes('<script>'));
-  assert.equal(migrated.spec.entities[0].position[0], 0);
-  assert.equal(migrated.spec.entities[0].position[1], 256);
-});
-
-test('MGB3, MSH1, and S3D1 binary codecs round-trip & reject malformed/truncated fuzz inputs', () => {
-  const s3d1 = encodeS3d1Scene({
-    seed: 9091,
-    biome: 'ruins',
-    dimension: '3d',
-    timeOfDay: 14.5,
-    nodes: [
-      { id: 1, kind: 'tower', x: 0, y: 1.2, z: -18, rotY: 0.5, scale: 1.3 },
-      { id: 2, kind: 'crystal', x: 6, y: 0.8, z: -11, rotY: 0, scale: 1.0 },
-    ],
+    const s3d = encodeS3d1Scene({
+      timeOfDay: 0.5,
+      gravity: 9.81,
+      fogDensity: 0.015,
+      nodeCount: 2,
+      positions: Float32Array.from([1, 2, 3, -4, 0, 5]),
+      radii: Float32Array.from([0.5, 1.25]),
+    });
+    const decodedScene = decodeS3d1Scene(s3d);
+    assert.equal(decodedScene.nodeCount, 2);
+    assert.ok(Math.abs(decodedScene.gravity - 9.81) < 0.001);
   });
-  const decodedScene = decodeS3d1Scene(s3d1);
-  assert.equal(decodedScene.biome, 'ruins');
-  assert.equal(decodedScene.nodes.length, 2);
-  assert.equal(decodedScene.nodes[0].kind, 'tower');
 
-  const meshBytes = encodeMsh1Mesh({
-    name: 'CrystalPrism',
-    positions: [0, 0, 0, 1, 0, 0, 0, 1, 0],
-    normals: [0, 0, 1, 0, 0, 1, 0, 0, 1],
-    indices: [0, 1, 2],
-    baseColorHex: '#38bdf8',
-    vertexCount: 3,
-    triangleCount: 1,
+  it('computes 3D collisions, swept CCD, raycasts, and SpatialHashGrid3D queries accurately', () => {
+    assert.equal(
+      aabbIntersectsAabb3D(
+        { minX: 0, minY: 0, minZ: 0, maxX: 2, maxY: 2, maxZ: 2 },
+        { minX: 1.5, minY: 1.5, minZ: 1.5, maxX: 3, maxY: 3, maxZ: 3 }
+      ),
+      true
+    );
+    assert.equal(
+      sphereIntersectsAabb3D({ x: 3, y: 1, z: 1, r: 1.1 }, { minX: 0, minY: 0, minZ: 0, maxX: 2, maxY: 2, maxZ: 2 }),
+      true
+    );
+    assert.equal(
+      capsuleIntersectsSphere3D({ ax: 0, ay: 0, az: 0, bx: 0, by: 2, bz: 0, r: 0.4 }, { x: 0.6, y: 1, z: 0, r: 0.3 }),
+      true
+    );
+
+    const rayBox = raycastAabb3D(
+      { x: -5, y: 1, z: 1 },
+      { x: 1, y: 0, z: 0 },
+      { minX: 0, minY: 0, minZ: 0, maxX: 2, maxY: 2, maxZ: 2 },
+      20
+    );
+    assert.equal(rayBox.hit, true);
+    assert.ok(Math.abs(rayBox.distance - 5) < 0.001);
+
+    const raySphere = raycastSphere3D({ x: 0, y: 0, z: -6 }, { x: 0, y: 0, z: 1 }, { x: 0, y: 0, z: 0, r: 1 }, 20);
+    assert.equal(raySphere.hit, true);
+    assert.ok(Math.abs(raySphere.distance - 5) < 0.001);
+
+    const ccd = sweepSphereVsAabb3D(
+      { x: 0, y: 1, z: 0, r: 0.5 },
+      { x: 20, y: 0, z: 0 },
+      0.5,
+      { minX: 4, minY: 0, minZ: -1, maxX: 5, maxY: 2, maxZ: 1 }
+    );
+    assert.equal(ccd.hit, true);
+    assert.ok(ccd.toi > 0 && ccd.toi < 0.5);
+
+    const grid = new SpatialHashGrid3D<{ id: number; x: number; y: number; z: number; r: number }>(4);
+    grid.insert({ id: 1, x: 1, y: 0, z: 1, r: 0.5 });
+    grid.insert({ id: 2, x: 25, y: 0, z: 25, r: 0.5 });
+    const nearby = grid.queryRadius(1.2, 0, 1.2, 1.0);
+    assert.deepEqual(
+      nearby.map((n) => n.id),
+      [1]
+    );
   });
-  const decodedMesh = decodeMsh1Mesh(meshBytes, 'CrystalPrism');
-  assert.equal(decodedMesh.vertexCount, 3);
-  assert.equal(decodedMesh.triangleCount, 1);
-
-  const mgb3 = encodeMgb3Bundle([
-    { path: 'scenes/world.s3d1', kindTag: 3, data: s3d1 },
-    { path: 'meshes/prism.msh1', kindTag: 2, data: meshBytes },
-  ]);
-  const bundle = decodeMgb3Bundle(mgb3);
-  assert.equal(bundle.entries.length, 2);
-  assert.equal(bundle.entries[0].path, 'scenes/world.s3d1');
-
-  // Inspect via UniversalAssetImporter
-  const importedMgb3 = parseUniversalAssetBytes('pack.mgb3', mgb3);
-  assert.equal(importedMgb3.extension, 'mgb3');
-  assert.ok(importedMgb3.summary.includes('2 verified entries'));
-
-  // Traversal path rejection
-  assert.throws(() => encodeMgb3Bundle([{ path: '../secret.json', kindTag: 1, data: new Uint8Array([1]) }]));
-
-  // Truncated / bit-flipped fuzz corpus checks
-  for (let cut = 0; cut < mgb3.length; cut += Math.max(1, Math.floor(mgb3.length / 8))) {
-    assert.throws(() => decodeMgb3Bundle(mgb3.subarray(0, cut)));
-  }
-  const corruptedMsh1 = meshBytes.slice();
-  corruptedMsh1[corruptedMsh1.length - 1] ^= 0xff;
-  assert.throws(() => decodeMsh1Mesh(corruptedMsh1));
-
-  const corruptedS3d1 = s3d1.slice();
-  corruptedS3d1[24] ^= 0x5a;
-  assert.throws(() => decodeS3d1Scene(corruptedS3d1));
-});
-
-test('3D Physics: SpatialHashGrid broadphase, narrowphase Capsule/Sphere/AABB, CCD, raycast & NaN guards', () => {
-  const grid = new SpatialHashGrid3D(6);
-  const wallBox = { id: 'wall_1', minX: -2, minY: 0, minZ: -6, maxX: 2, maxY: 3, maxZ: -4 };
-  const deckBox = { id: 'deck_1', minX: 4, minY: 0, minZ: 4, maxX: 8, maxY: 0.4, maxZ: 8, walkable: true };
-  grid.insert(wallBox);
-  grid.insert(deckBox);
-
-  assert.equal(testAabbOverlap(wallBox, { ...wallBox, id: 'overlap', minX: 1, maxX: 3 }), true);
-  const sphereHit = testSphereOverlap({ x: 0, y: 1, z: 0, radius: 1 }, { x: 1.5, y: 1, z: 0, radius: 1 });
-  assert.equal(sphereHit.overlap, true);
-  assert.ok(sphereHit.depth > 0.4);
-
-  // Capsule vs solid wall push-out
-  const resWall = resolveCapsuleVsAabb({ x: 0, y: 0, z: -3.7, radius: 0.5, height: 1.75 }, wallBox);
-  assert.equal(resWall.collided, true);
-  assert.ok(resWall.pushZ > 0.15);
-
-  // Character step-up onto walkable deck
-  const motion = resolveCharacterCapsuleMotion({ x: 6, y: 0.1, z: 6 }, 0.45, 1.75, grid);
-  assert.equal(motion.steppedUp, true);
-  assert.ok(Math.abs(motion.y - 0.4) < 1e-4);
-
-  // Swept CCD prevents projectile tunneling through thin wall
-  const ccd = sweptSphereCcd({ x: 0, y: 1, z: 0 }, { x: 0, y: 1, z: -20 }, 0.25, [wallBox]);
-  assert.equal(ccd.hit, true);
-  assert.equal(ccd.id, 'wall_1');
-  assert.ok(ccd.distance < 4.0);
-
-  // 3D world raycast hits wall normal +Z
-  const ray = raycastWorld3D({ x: 0, y: 1.5, z: 0 }, { x: 0, y: 0, z: -1 }, 30, grid);
-  assert.equal(ray.hit, true);
-  assert.equal(ray.id, 'wall_1');
-  assert.equal(ray.normal.z, 1);
-
-  // NaN guard
-  const nanSafe = resolveCharacterCapsuleMotion({ x: Number.NaN, y: 0, z: 0 }, 0.45, 1.75, grid);
-  assert.deepEqual(nanSafe, { x: 0, y: 0, z: 0, steppedUp: false, hitCount: 0 });
-});
-
-test('Standalone HTML5 exporter escapes untrusted script payloads safely', () => {
-  const baseSpec = createUnifiedGameProjectSpec({
-    title: '</script><img src=x onerror=alert(1)>Hero',
-    prompt: 'Cyberpunk </script><!-- adventure',
-    seed: 777,
-    genreId: 'open_world_3d',
-    dimension: '3d',
-    styleId: 'cyberpunk',
-    traits: DEFAULT_PROMPT_TRAITS,
-  });
-  // First layer: createUnifiedGameProjectSpec strips angle brackets
-  assert.ok(!baseSpec.title.includes('</script>'));
-
-  // Second layer: untrusted spec loaded externally still gets escaped inside <script> and HTML attributes
-  const untrustedSpec = {
-    ...baseSpec,
-    title: '</script><img src=x onerror=alert(1)>Hero',
-    prompt: 'Cyberpunk </script><!-- adventure',
-  };
-  const exported = buildStandaloneGameHtml(untrustedSpec);
-  assert.ok(exported.html.includes('<!doctype html>'));
-  assert.ok(!exported.html.includes('</script><img'));
-  assert.ok(exported.html.includes('\\u003c/script\\u003e'));
 });

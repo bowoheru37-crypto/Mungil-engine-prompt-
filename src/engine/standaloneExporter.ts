@@ -1,8 +1,8 @@
 import { getStyleSpec } from './artStyles';
-import type { GameProjectSpec } from './unifiedContract';
+import { encodeMgb3Contract, type GameProjectContractSpec } from './unifiedContract';
 
-function escapeHtmlAttr(raw: string): string {
-  return raw
+function escapeHtmlSafe(text: string): string {
+  return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -10,140 +10,83 @@ function escapeHtmlAttr(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-/**
- * Escapes JSON payload for safe inline <script> injection, preventing `</script>` or HTML comment breakouts.
- */
-function safeInlineJson(data: unknown): string {
-  return JSON.stringify(data)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  if (typeof btoa === 'function') return btoa(bin);
+  return Buffer.from(bytes).toString('base64');
 }
 
 /**
- * Builds a self-contained single-file HTML5 playable micro-game bundle from a Unified GameProjectSpec.
- * Works offline without network fetches or third-party scripts.
+ * Generates a self-contained single-file HTML5 playable cartridge embedding the MGB3 binary packet.
+ * Zero external CDNs, zero inline secrets, safe HTML escaping.
  */
-export function buildStandaloneGameHtml(spec: GameProjectSpec): {
+export function buildStandaloneHtmlCartridge(spec: GameProjectContractSpec): {
   filename: string;
   html: string;
-  byteSize: number;
+  mgb3SizeBytes: number;
 } {
+  const mgb3 = encodeMgb3Contract(spec);
+  const mgb3B64 = bytesToBase64(mgb3);
   const style = getStyleSpec(spec.styleId);
-  const safeTitle = escapeHtmlAttr(spec.title);
-  const safePrompt = escapeHtmlAttr(spec.prompt.slice(0, 200));
-
-  const runtimeData = {
-    title: spec.title,
-    seed: spec.seed,
-    biome: spec.biome,
-    dimension: spec.dimension,
-    palette: style.palette,
-    entities: spec.entities.slice(0, 64),
-    npcs: spec.npcs.slice(0, 12),
-  };
-
-  const slug =
-    spec.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_+|_+$/g, '') || 'mungil_game';
+  const safeTitle = escapeHtmlSafe(spec.title);
+  const slug = spec.title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'mungil_game';
 
   const html = `<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';" />
-<title>${safeTitle} — Mungil Standalone Build</title>
-<style>
-  *{box-sizing:border-box;margin:0;padding:0}
-  body{background:#0b1221;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;height:100vh;display:flex;flex-direction:column;overflow:hidden}
-  header{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:#0f172a;border-bottom:1px solid #1e293b;font-size:12px}
-  main{flex:1;position:relative;display:flex;align-items:center;justify-content:center}
-  canvas{width:100%;height:100%;display:block}
-  .hud{position:absolute;top:10px;left:10px;background:rgba(15,23,42,.86);border:1px solid #334155;border-radius:10px;padding:8px 12px;font-size:12px}
-  .hint{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);background:rgba(15,23,42,.86);border:1px solid #334155;border-radius:10px;padding:6px 12px;font-size:11px;color:#cbd5e1}
-</style>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>${safeTitle} — Mungil V7 Cartridge</title>
+  <style>
+    html,body{margin:0;height:100%;background:${style.palette[0]};color:#f8fafc;font-family:system-ui,sans-serif;overflow:hidden}
+    #hud{position:fixed;top:12px;left:12px;background:rgba(2,6,23,.82);padding:8px 12px;border-radius:10px;font-size:13px;font-weight:700}
+    canvas{display:block;width:100vw;height:100vh}
+  </style>
 </head>
 <body>
-<header>
-  <strong>${safeTitle}</strong>
-  <span>${escapeHtmlAttr(spec.dimension.toUpperCase())} · ${escapeHtmlAttr(spec.biome)} · Seed #${spec.seed}</span>
-</header>
-<main>
-  <canvas id="stage"></canvas>
-  <div class="hud" id="hud">Score: 0 · Pos: (0, 0)</div>
-  <div class="hint">${safePrompt} | Move: WASD / Arrows · Gather: F</div>
-</main>
-<script>
-const GAME_DATA = ${safeInlineJson(runtimeData)};
-(function(){
-  const canvas = document.getElementById('stage');
-  const hud = document.getElementById('hud');
-  const ctx = canvas.getContext('2d');
-  const player = { x: 0, z: 0, score: 0 };
-  const keys = Object.create(null);
-  const props = GAME_DATA.entities.filter(e => e.kind !== 'player').map(e => ({
-    x: e.position[0] || 0, z: e.position[2] || 0, kind: e.kind, active: true
-  }));
-  const npcs = GAME_DATA.npcs.map(n => ({ x: n.position[0] || 2, z: n.position[2] || -4, name: n.name }));
-  function resize(){ canvas.width = canvas.clientWidth || 640; canvas.height = canvas.clientHeight || 360; }
-  window.addEventListener('resize', resize);
-  resize();
-  window.addEventListener('keydown', e => {
-    const k = e.key.toLowerCase();
-    keys[k] = true;
-    if (k === 'f') {
-      for (const p of props) {
-        if (p.active && Math.hypot(p.x - player.x, p.z - player.z) < 4) {
-          p.active = false;
-          player.score += 50;
-          break;
-        }
+  <div id="hud">${safeTitle} · <span id="score">0</span> pts · WASD/Arrows + Space</div>
+  <canvas id="c"></canvas>
+  <script>
+    const MGB3_B64 = ${JSON.stringify(mgb3B64)};
+    const c = document.getElementById('c');
+    const ctx = c.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    let px = 120, py = 0, vx = 0, vy = 0, score = 0;
+    const keys = {};
+    const coins = Array.from({length:8}, (_,i)=>({x:180+i*140, y: (i%2)*60+40, got:false}));
+    window.addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+    window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+    function loop() {
+      if (c.width !== window.innerWidth || c.height !== window.innerHeight) { c.width = window.innerWidth; c.height = window.innerHeight; }
+      const ground = c.height * 0.72;
+      if (py === 0) py = ground;
+      const mx = (keys['d']||keys['arrowright']?1:0) - (keys['a']||keys['arrowleft']?1:0);
+      vx = mx * 5.2;
+      if ((keys[' ']||keys['w']||keys['arrowup']) && py >= ground - 1) vy = -11;
+      vy += 0.55; px = Math.max(20, Math.min(c.width - 20, px + vx)); py = Math.min(ground, py + vy);
+      if (py >= ground) vy = 0;
+      ctx.fillStyle = ${JSON.stringify(style.palette[0])}; ctx.fillRect(0,0,c.width,c.height);
+      ctx.fillStyle = ${JSON.stringify(style.palette[1])}; ctx.fillRect(0,ground,c.width,c.height-ground);
+      for (const co of coins) {
+        if (co.got) continue;
+        const cy = ground - co.y;
+        if (Math.hypot(px - co.x, (py - 16) - cy) < 26) { co.got = true; score += 25; scoreEl.textContent = String(score); }
+        ctx.fillStyle = ${JSON.stringify(style.palette[6])}; ctx.beginPath(); ctx.arc(co.x, cy, 9, 0, Math.PI*2); ctx.fill();
       }
+      ctx.fillStyle = ${JSON.stringify(style.palette[2])}; ctx.fillRect(px-12, py-32, 24, 32);
+      requestAnimationFrame(loop);
     }
-  });
-  window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
-  let last = performance.now();
-  function loop(now){
-    const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
-    last = now;
-    const mx = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0);
-    const mz = (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0);
-    player.x += mx * 8 * dt;
-    player.z += mz * 8 * dt;
-    const pal = GAME_DATA.palette;
-    ctx.fillStyle = pal[1] || '#1e293b';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const cx = canvas.width * 0.5, cy = canvas.height * 0.5, sc = 22;
-    for (const p of props) {
-      if (!p.active) continue;
-      const sx = cx + (p.x - player.x) * sc, sy = cy + (p.z - player.z) * sc;
-      ctx.fillStyle = p.kind === 'crystal' ? (pal[6] || '#38bdf8') : (pal[3] || '#22c55e');
-      ctx.fillRect(sx - 8, sy - 8, 16, 16);
-    }
-    for (const n of npcs) {
-      const sx = cx + (n.x - player.x) * sc, sy = cy + (n.z - player.z) * sc;
-      ctx.fillStyle = '#fbbf24';
-      ctx.beginPath(); ctx.arc(sx, sy, 9, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.fillStyle = pal[2] || '#38bdf8';
-    ctx.beginPath(); ctx.arc(cx, cy, 10, 0, Math.PI * 2); ctx.fill();
-    hud.textContent = 'Score: ' + player.score + ' · Pos: (' + Math.round(player.x) + ', ' + Math.round(player.z) + ') · NPCs: ' + npcs.length;
-    requestAnimationFrame(loop);
-  }
-  requestAnimationFrame(loop);
-})();
-</script>
+    loop();
+  </script>
 </body>
 </html>`;
 
   return {
-    filename: `${slug}_standalone.html`,
+    filename: `${slug}_cartridge.html`,
     html,
-    byteSize: new TextEncoder().encode(html).length,
+    mgb3SizeBytes: mgb3.byteLength,
   };
 }

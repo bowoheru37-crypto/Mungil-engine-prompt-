@@ -59,6 +59,9 @@ export function analyzeRgbaToStyledAsset(
     addOutline?: boolean;
     title?: string;
     seed?: number;
+    originalImageDataUrl?: string;
+    originalWidth?: number;
+    originalHeight?: number;
   }
 ): ImageUploadAnalysisSpec {
   const resolution = opts?.resolution ?? 16;
@@ -250,6 +253,9 @@ export function analyzeRgbaToStyledAsset(
     autoRemovedBg: hasUniformOpaqueBg,
     dithered: dither,
     memoryBytes: resolution * resolution * 12,
+    originalImageDataUrl: opts?.originalImageDataUrl,
+    originalWidth: opts?.originalWidth ?? safeW,
+    originalHeight: opts?.originalHeight ?? safeH,
   };
 }
 
@@ -276,7 +282,8 @@ export function imageAnalysisToSpriteSpec(analysis: ImageUploadAnalysisSpec): Ge
 
 export function imageAnalysisToCharacterSpec(
   analysis: ImageUploadAnalysisSpec,
-  dimension: '2D' | '3D-Stack' = '3D-Stack'
+  dimension: '2D' | '3D-Stack' = '3D-Stack',
+  opts?: { preserveOriginalGraphics?: boolean }
 ): GeneratedCharacterSpec {
   const grid12: number[][] = Array.from({ length: 12 }, (_, r) =>
     Array.from({ length: 12 }, (__, c) => {
@@ -288,6 +295,8 @@ export function imageAnalysisToCharacterSpec(
   const archetypes: GeneratedCharacterSpec['archetype'][] = ['Guardian', 'Ranger', 'Mage', 'Knight'];
   const weapons: GeneratedCharacterSpec['weaponKind'][] = ['blade', 'bow', 'staff', 'hammer'];
   const idx = Math.abs(analysis.seed) % archetypes.length;
+  const preserveOriginal =
+    (opts?.preserveOriginalGraphics ?? true) && Boolean(analysis.originalImageDataUrl);
   return {
     seed: analysis.seed,
     name: analysis.title,
@@ -307,7 +316,13 @@ export function imageAnalysisToCharacterSpec(
     cloakStyle: 'flowing_cape',
     emblemPattern: 'diamond',
     customUploadAvatar: true,
-    silhouetteTag: `Upload ${analysis.resolution}x${analysis.resolution} (${analysis.styleId})`,
+    preserveOriginalGraphics: preserveOriginal,
+    originalImageDataUrl: preserveOriginal ? analysis.originalImageDataUrl : undefined,
+    originalWidth: analysis.originalWidth,
+    originalHeight: analysis.originalHeight,
+    silhouetteTag: preserveOriginal
+      ? `Original Graphic (${analysis.originalWidth ?? analysis.resolution}x${analysis.originalHeight ?? analysis.resolution})`
+      : `Upload ${analysis.resolution}x${analysis.resolution} (${analysis.styleId})`,
   };
 }
 

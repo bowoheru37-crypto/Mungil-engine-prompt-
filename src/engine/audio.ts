@@ -94,6 +94,11 @@ class SoundEngine {
   private activeLevel: 1 | 2 | 3 = 1;
   private customTrack: LevelTrackConfig | null = null;
   private preferredCustomTrack: LevelTrackConfig | null = null;
+  private uploadedBgmBuffer: AudioBuffer | null = null;
+  private uploadedBgmSource: AudioBufferSourceNode | null = null;
+  private uploadedBgmTitle = '';
+  private uploadedSfxBuffers = new Map<SfxKind, AudioBuffer>();
+  private uploadedDubBuffer: AudioBuffer | null = null;
   private duckUntil = 0;
   private lastUiClickAt = 0;
 
@@ -226,11 +231,94 @@ class SoundEngine {
     this.customTrack = this.preferredCustomTrack;
   }
 
+  async decodeAudioArrayBuffer(arrayBuffer: ArrayBuffer): Promise<AudioBuffer | null> {
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+    try {
+      const cloned = arrayBuffer.slice(0);
+      return await ctx.decodeAudioData(cloned);
+    } catch {
+      return null;
+    }
+  }
+
+  setUploadedBgmBuffer(buf: AudioBuffer | null, title = 'Custom Audio BGM'): void {
+    this.stopUploadedBgm();
+    this.uploadedBgmBuffer = buf;
+    this.uploadedBgmTitle = title;
+  }
+
+  getUploadedBgmTitle(): string {
+    return this.uploadedBgmBuffer ? this.uploadedBgmTitle : '';
+  }
+
+  setUploadedSfxBuffer(kind: SfxKind, buf: AudioBuffer | null): void {
+    if (buf) this.uploadedSfxBuffers.set(kind, buf);
+    else this.uploadedSfxBuffers.delete(kind);
+  }
+
+  setUploadedDubBuffer(buf: AudioBuffer | null): void {
+    this.uploadedDubBuffer = buf;
+  }
+
+  playUploadedDubbing(): boolean {
+    if (this.muted || !this.uploadedDubBuffer) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+    const src = ctx.createBufferSource();
+    src.buffer = this.uploadedDubBuffer;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.85, ctx.currentTime);
+    src.connect(g);
+    g.connect(this.sfxBus ?? this.masterBus ?? ctx.destination);
+    src.start(ctx.currentTime);
+    return true;
+  }
+
+  clearUploadedAudio(): void {
+    this.stopUploadedBgm();
+    this.uploadedBgmBuffer = null;
+    this.uploadedBgmTitle = '';
+    this.uploadedSfxBuffers.clear();
+    this.uploadedDubBuffer = null;
+  }
+
+  private stopUploadedBgm(): void {
+    if (this.uploadedBgmSource) {
+      try {
+        this.uploadedBgmSource.stop();
+        this.uploadedBgmSource.disconnect();
+      } catch {
+        // already stopped
+      }
+      this.uploadedBgmSource = null;
+    }
+  }
+
   startTracker(level: 1 | 2 | 3): void {
     const levelChanged = this.activeLevel !== level;
     this.activeLevel = level;
     this.customTrack = this.preferredCustomTrack;
     if (this.muted || !this.bgmEnabled || typeof window === 'undefined') return;
+
+    // If user bound a real uploaded .ogg/.mp3/.wav BGM file, loop it cleanly
+    if (this.uploadedBgmBuffer) {
+      this.stopTracker();
+      const ctx = this.ensureContext();
+      if (ctx) {
+        const src = ctx.createBufferSource();
+        src.buffer = this.uploadedBgmBuffer;
+        src.loop = true;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.32, ctx.currentTime);
+        src.connect(g);
+        g.connect(this.bgmBus ?? this.masterBus ?? ctx.destination);
+        src.start(ctx.currentTime);
+        this.uploadedBgmSource = src;
+        return;
+      }
+    }
+
     if (levelChanged && this.bgmTimer !== null) {
       this.stopTracker();
     }
@@ -247,6 +335,7 @@ class SoundEngine {
 
   playCustomTrack(track: GeneratedTrackSpec): void {
     this.stopTracker();
+    this.uploadedBgmBuffer = null;
     this.customTrack = this.toLevelTrackConfig(track);
     if (this.muted || !this.bgmEnabled || typeof window === 'undefined') return;
     this.bgmStep = 0;
@@ -343,6 +432,7 @@ class SoundEngine {
   }
 
   stopTracker(): void {
+    this.stopUploadedBgm();
     if (this.bgmTimer !== null && typeof window !== 'undefined') {
       window.clearInterval(this.bgmTimer);
       this.bgmTimer = null;
@@ -378,6 +468,19 @@ class SoundEngine {
 
     const ctx = this.ensureContext();
     if (!ctx) return;
+
+    const customBuf = this.uploadedSfxBuffers.get(kind);
+    if (customBuf) {
+      const src = ctx.createBufferSource();
+      src.buffer = customBuf;
+      src.playbackRate.value = 0.94 + Math.random() * 0.12;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.55, ctx.currentTime);
+      src.connect(g);
+      g.connect(this.sfxBus ?? this.masterBus ?? ctx.destination);
+      src.start(ctx.currentTime);
+      return;
+    }
 
     const now = ctx.currentTime;
     const isUi = kind.startsWith('ui_') || kind === 'settings_save';
