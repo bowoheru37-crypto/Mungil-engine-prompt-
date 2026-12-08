@@ -19,7 +19,7 @@ import type {
   GeneratedCharacterSpec,
   HairStyleId,
   SkillStyleId,
-} from './types';
+} from './types.ts';
 
 export interface CharacterRenderMetrics {
   torsoW: number;

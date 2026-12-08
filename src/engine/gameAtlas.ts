@@ -8,8 +8,8 @@
  *   while degrading cleanly in headless Node.js unit test environments.
  */
 
-import { getStyleSpec } from './artStyles';
-import { assetManager } from './assetManager';
+import { getStyleSpec } from './artStyles.ts';
+import { assetManager } from './assetManager.ts';
 import {
   BinaryIndexedImage,
   BinaryPakArchive,
@@ -17,8 +17,8 @@ import {
   encodeIndexedImage,
   encodePakArchive,
   hexPaletteToRgba,
-} from './binaryFoundation';
-import type { ArtStyleId, AtlasRegionSpec, GameResourceStats } from './types';
+} from './binaryFoundation.ts';
+import type { ArtStyleId, AtlasRegionSpec, GameResourceStats } from './types.ts';
 
 export type AtlasSpriteKey = AtlasRegionSpec['key'];
 

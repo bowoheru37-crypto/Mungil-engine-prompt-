@@ -8,8 +8,8 @@
  * or Anatomical 3D Humanoid / Prop .GLB binary models on demand.
  */
 
-import { generateCharacter, generateImageSpriteFromPrompt, generateMesh3DFromPrompt } from './generators';
-import { buildGlbBinary } from './mediaProcessors';
+import { generateCharacter, generateImageSpriteFromPrompt, generateMesh3DFromPrompt } from './generators.ts';
+import { buildGlbBinary } from './mediaProcessors.ts';
 import type {
   FreeAssetCategory,
   FreeAssetEntry,
@@ -17,7 +17,7 @@ import type {
   GeneratedImageSpriteSpec,
   GeneratedMesh3DSpec,
   PromptGenerationTraits,
-} from './types';
+} from './types.ts';
 
 export const FREE_ASSET_CATALOG: FreeAssetEntry[] = [
   {

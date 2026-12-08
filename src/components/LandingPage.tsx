@@ -1,11 +1,11 @@
 import { BookOpen, Globe, Play, Search, Sparkles, Trash2, Upload, Volume2, VolumeX, Wand2, Wrench } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { drawBowoCharacter, drawEnemyEntity, drawGateAsset, drawGroundTile, drawTreeAsset, getStyleSpec } from '../engine/artStyles';
+import { drawBowoCharacter, drawEnemyEntity, drawGateAsset, drawGroundTile, drawTreeAsset, getStyleSpec, renderGameCoverToCanvas } from '../engine/artStyles';
 import { soundEngine } from '../engine/audio';
 import { parseGamePromptIntentV2 } from '../engine/binaryFoundation';
 import { evaluateConditionalDubbing, searchEngineAndAssetReferences } from '../engine/gameForgePipeline';
-import { generateCharacter } from '../engine/generators';
+import { generateCharacter, generateGameCoverAsset } from '../engine/generators';
 import { LANGUAGE_NAMES, t } from '../engine/i18n';
 import { renderMode7Horizon, renderRaycastCorridor } from '../engine/pseudo3d';
 import { searchTop50EngineReferences } from '../engine/top50Engines';
@@ -20,6 +20,7 @@ import {
   SKILL_STYLE_OPTIONS,
 } from '../engine/traitOptions';
 import type {
+  AiProviderId,
   ArtStyleId,
   CharacterAnimState,
   DeviceProfile,
@@ -27,6 +28,7 @@ import type {
   GeneratedCharacterSpec,
   LanguageCode,
   PromptGenerationTraits,
+  ProviderStatusResponse,
   PublishedGameEntry,
   SaveSlotSummary,
   StyleOverrides,
@@ -63,6 +65,47 @@ interface LandingPageProps {
 
 const DEMO_POSES: CharacterAnimState[] = ['idle', 'walk', 'jump', 'attack', 'dash'];
 
+function GameCoverThumb({
+  entry,
+  customPalettes,
+  styleOverrides,
+}: {
+  entry: PublishedGameEntry;
+  customPalettes: Partial<Record<ArtStyleId, string[]>>;
+  styleOverrides: StyleOverrides;
+}) {
+  const thumbRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = thumbRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const style = getStyleSpec(entry.styleId, customPalettes);
+    const cover =
+      entry.coverAsset ??
+      generateGameCoverAsset(
+        entry.seed,
+        entry.prompt,
+        entry.styleId,
+        entry.traits,
+        undefined,
+        entry.title,
+        entry.genreId
+      );
+    renderGameCoverToCanvas(ctx, canvas.width, canvas.height, cover, style, null, styleOverrides);
+  }, [customPalettes, entry, styleOverrides]);
+
+  return (
+    <canvas
+      ref={thumbRef}
+      width={320}
+      height={180}
+      className="mb-2.5 aspect-video w-full rounded-lg border border-(--border) bg-slate-950"
+    />
+  );
+}
+
 export function LandingPage({
   promptText,
   setPromptText,
@@ -71,14 +114,12 @@ export function LandingPage({
   customPalettes,
   styleOverrides,
   customCharacter,
-  deviceProfile,
   lang,
   setLang,
   theme,
   setTheme,
   muted,
   setMuted,
-  isOnline,
   latestSave,
   onContinueSaved,
   onGenerateGame,
@@ -96,12 +137,30 @@ export function LandingPage({
   const [poseIdx, setPoseIdx] = useState(0);
   const [libraryTab, setLibraryTab] = useState<'public' | 'user'>('public');
   const [expandedGddId, setExpandedGddId] = useState<string | null>(null);
+  const [selectedProvider, setSelectedProvider] = useState<AiProviderId>('auto');
+  const [providerStatus, setProviderStatus] = useState<ProviderStatusResponse | null>(null);
   const [directorBusy, setDirectorBusy] = useState(false);
   const [directorBrief, setDirectorBrief] = useState<{
     text: string;
+    meta?: string;
     sources: Array<{ title: string; uri: string }>;
   } | null>(null);
   const [directorNote, setDirectorNote] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/providers/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: ProviderStatusResponse | null) => {
+        if (active && data?.ok) setProviderStatus(data);
+      })
+      .catch(() => {
+        // Offline-first fallback requires no server connection
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const parsedIntent = useMemo(() => parseGamePromptIntentV2(promptText, traits), [promptText, traits]);
   const liveRefMatch = useMemo(() => searchEngineAndAssetReferences(promptText, traits), [promptText, traits]);
@@ -115,17 +174,28 @@ export function LandingPage({
     return generateCharacter(404, preview3D ? '3D-Stack' : '2D', undefined, traits, promptText);
   }, [customCharacter, preview3D, promptText, traits]);
 
+  const effectiveProviderForModel = (modelId: PromptGenerationTraits['modelId']): AiProviderId => {
+    if (selectedProvider !== 'auto') return selectedProvider;
+    if (modelId === 'openrouter-hybrid') return 'openrouter';
+    if (modelId === 'meta-muse-studio') return 'meta-ai';
+    if (modelId === 'lmstudio-local-ts') return 'lmstudio';
+    if (modelId === 'gemini-hybrid') return 'gemini';
+    return 'auto';
+  };
+
   const handleDirectorResearch = async () => {
     setDirectorBusy(true);
     setDirectorNote('');
     soundEngine.playSfx('ui_click');
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7000);
+    const timer = setTimeout(() => controller.abort(), 7500);
+    const activeProvider = effectiveProviderForModel(traits.modelId);
     try {
-      const resp = await fetch('/api/ai/director', {
+      const resp = await fetch('/api/providers/complete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          provider: activeProvider,
           prompt: promptText,
           artStyleId: traits.artStyleId,
           genreId: parsedIntent.genreId,
@@ -135,38 +205,48 @@ export function LandingPage({
       const json = (await resp.json().catch(() => ({}))) as {
         ok?: boolean;
         error?: string;
-        directorSummary?: string;
+        usedProvider?: string;
+        model?: string;
+        fallbackUsed?: boolean;
         direction?: {
           uniqueTitle?: string;
           directorPersona?: string;
           storyPlot?: string;
           funLoopTwist?: string;
           vfxIdea?: string;
+          audioMood?: string;
           dubbingRequired?: boolean;
         };
         groundingSources?: Array<{ title: string; uri: string }>;
       };
-      const dirSummary =
-        json.directorSummary ||
-        (json.direction
-          ? [
-              json.direction.uniqueTitle ? `${json.direction.uniqueTitle}` : null,
-              json.direction.directorPersona ? `(${json.direction.directorPersona})` : null,
-              json.direction.storyPlot,
-              json.direction.funLoopTwist ? `Loop: ${json.direction.funLoopTwist}` : null,
-              json.direction.vfxIdea ? `VFX: ${json.direction.vfxIdea}` : null,
-            ]
-              .filter(Boolean)
-              .join(' — ')
-          : '');
+      const dirSummary = json.direction
+        ? [
+            json.direction.uniqueTitle ? `${json.direction.uniqueTitle}` : null,
+            json.direction.directorPersona ? `(${json.direction.directorPersona})` : null,
+            json.direction.storyPlot,
+            json.direction.funLoopTwist ? `Loop: ${json.direction.funLoopTwist}` : null,
+            json.direction.vfxIdea ? `VFX: ${json.direction.vfxIdea}` : null,
+            json.direction.audioMood ? `Audio: ${json.direction.audioMood}` : null,
+          ]
+            .filter(Boolean)
+            .join(' — ')
+        : '';
       if (!resp.ok || !json.ok || !dirSummary) {
         setDirectorNote(
           json.error || `Offline AI Director active · Conditional Dubbing: ${dubbingCheck.required ? 'ON' : 'SKIP'} (${dubbingCheck.reason})`
         );
         return;
       }
+      const metaLabel = [
+        json.usedProvider ? json.usedProvider.toUpperCase() : 'AI',
+        json.model || undefined,
+        json.fallbackUsed ? 'Offline Fallback' : 'Live Provider',
+      ]
+        .filter(Boolean)
+        .join(' · ');
       setDirectorBrief({
         text: dirSummary,
+        meta: metaLabel,
         sources: Array.isArray(json.groundingSources) ? json.groundingSources : [],
       });
     } catch {
@@ -275,9 +355,6 @@ export function LandingPage({
           <div className="flex items-center gap-3">
             <span className="whitespace-nowrap shrink-0 text-base font-extrabold tracking-tight text-(--text) sm:text-lg">
               Mungil Engine
-            </span>
-            <span className="hidden text-xs font-medium text-(--muted) sm:inline">
-              {isOnline ? tr.onlineBadge : tr.offlineBadge} · {deviceProfile.activeTier.toUpperCase()} {deviceProfile.targetFps} FPS
             </span>
           </div>
 
@@ -409,22 +486,57 @@ export function LandingPage({
                     </button>
                   ))}
                 </div>
-                <button
-                  type="button"
-                  disabled={directorBusy}
-                  onClick={() => void handleDirectorResearch()}
-                  className="touch-btn inline-flex items-center gap-1.5 rounded-xl border border-(--border) bg-(--surface-2) px-3 py-1.5 text-xs font-bold text-(--accent) hover:border-(--accent) disabled:opacity-50"
-                >
-                  <Search className="h-3.5 w-3.5" />
-                  <span>{directorBusy ? 'Researching...' : 'AI Director Grounding'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="AI Provider"
+                    value={selectedProvider}
+                    onChange={(e) => {
+                      soundEngine.playSfx('ui_toggle');
+                      setSelectedProvider(e.target.value as AiProviderId);
+                    }}
+                    className="touch-btn rounded-xl border border-(--border) bg-(--surface-2) px-2.5 text-xs font-semibold text-(--text)"
+                  >
+                    <option value="auto">
+                      Auto ({providerStatus?.recommendedProvider ?? 'offline'})
+                    </option>
+                    <option value="openrouter">
+                      OpenRouter{providerStatus?.providers.find((p) => p.id === 'openrouter')?.configured ? ' (Live)' : ''}
+                    </option>
+                    <option value="meta-ai">
+                      Meta AI Muse{providerStatus?.providers.find((p) => p.id === 'meta-ai')?.configured ? ' (Live)' : ''}
+                    </option>
+                    <option value="lmstudio">
+                      LM Studio TS{providerStatus?.providers.find((p) => p.id === 'lmstudio')?.configured ? ' (Live)' : ''}
+                    </option>
+                    <option value="gemini">
+                      Gemini{providerStatus?.providers.find((p) => p.id === 'gemini')?.configured ? ' (Live)' : ''}
+                    </option>
+                    <option value="offline">Offline Zero-GC</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={directorBusy}
+                    onClick={() => void handleDirectorResearch()}
+                    className="touch-btn inline-flex items-center gap-1.5 rounded-xl border border-(--border) bg-(--surface-2) px-3 py-1.5 text-xs font-bold text-(--accent) hover:border-(--accent) disabled:opacity-50"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    <span>{directorBusy ? 'Researching...' : 'AI Director Grounding'}</span>
+                  </button>
+                </div>
               </div>
 
               {(directorBrief || directorNote) && (
                 <div className="mt-3 rounded-xl border border-(--border) bg-(--surface-2) p-3 text-xs leading-relaxed">
                   {directorBrief ? (
                     <>
-                      <div className="font-bold text-(--text)">AI Director Reference Brief</div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-(--text)">AI Director Reference Brief</span>
+                        {directorBrief.meta && (
+                          <span className="font-mono-num text-[10px] font-semibold text-(--accent)">
+                            {directorBrief.meta}
+                          </span>
+                        )}
+                      </div>
                       <p className="mt-1 whitespace-pre-line text-(--muted)">{directorBrief.text}</p>
                       {directorBrief.sources.length > 0 && (
                         <div className="mt-1.5 text-[11px] text-(--accent)">
@@ -798,6 +910,7 @@ export function LandingPage({
                       className="flex flex-col justify-between rounded-xl border border-(--border) bg-(--surface-2) p-3.5"
                     >
                       <div>
+                        <GameCoverThumb entry={entry} customPalettes={customPalettes} styleOverrides={styleOverrides} />
                         <div className="flex items-start justify-between gap-2">
                           <h3 className="text-sm font-extrabold leading-snug text-(--text)">{entry.title}</h3>
                           <span className="font-mono-num shrink-0 text-[11px] font-bold text-emerald-400">
@@ -838,6 +951,11 @@ export function LandingPage({
                             <strong className="text-(--text)">Budget:</strong> {entry.gdd.optimization.afterDrawCalls} DC ·{' '}
                             {entry.gdd.optimization.afterHeroTris} tris · PAK1 -{entry.gdd.optimization.pakCompressionPct}%
                           </div>
+                          {typeof entry.cartridgeSizeBytes === 'number' && (
+                            <div className="font-mono-num text-sky-300">
+                              <strong className="text-(--text)">Cartridge:</strong> MGC2 ({entry.cartridgeSizeBytes} B) + MASM
+                            </div>
+                          )}
                         </div>
                       )}
 

@@ -11,7 +11,7 @@ import type {
   QuarantineValidationResult,
   SkillStyleId,
   WeatherKind,
-} from './types';
+} from './types.ts';
 
 // ============================================================================
 // 0. CANONICAL CHECKSUMS (FNV-1a & IEEE CRC-32) + ZERO-GC PRNG + LE PRIMITIVES

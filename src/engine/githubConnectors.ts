@@ -11,7 +11,7 @@ import type {
   GitHubAdoptedBundle,
   GitHubRepoCategory,
   GitHubRepoPlugin,
-} from './types';
+} from './types.ts';
 
 export const CURATED_GITHUB_PLUGINS: GitHubRepoPlugin[] = [
   // 1. Fake 3D / Raycasting

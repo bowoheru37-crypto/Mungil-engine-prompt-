@@ -5,13 +5,13 @@
  * into playable Mungil Engine specifications within Itel A70 memory budgets.
  */
 
-import { fnv1a32, validateProjectQuarantine } from './binaryFoundation';
+import { fnv1a32, validateProjectQuarantine } from './binaryFoundation.ts';
 import type {
   ArtStyleId,
   ImportedTop50Project,
   PromptGenerationTraits,
   Top50EngineSpec,
-} from './types';
+} from './types.ts';
 
 export const TOP_50_GAME_ENGINES: Top50EngineSpec[] = [
   { rank: 1, id: 'unity', name: 'Unity', category: '3D AAA/Indie', dimensions: ['2D', '2.5D', '3D'], projectExtensions: ['.unity', '.prefab', '.asmdef', '.unitypackage'], assetFormats: ['.glb', '.fbx', '.png', '.wav', '.ogg'], runtimeFootprint: 'Heavy-Adapted', architectureNote: 'SRP Batcher + Component Prefab Scene Graph', genres: ['platformer', 'rpg', 'shooter', 'racing'] },

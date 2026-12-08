@@ -16,6 +16,24 @@ import {
   sanitizeRepoSubpath,
   SlidingWindowRateLimiter,
 } from './src/engine/serverSecurity.ts';
+import { compileGameProductionPackage } from './src/engine/productionCompiler.ts';
+import {
+  AI_DIRECTOR_JSON_SCHEMA,
+  buildMetaAiRequestSpec,
+  buildOfflineDirectorFallback,
+  buildOpenRouterRequestSpec,
+  DEFAULT_LMSTUDIO_MODEL,
+  DEFAULT_META_AI_MODEL,
+  DEFAULT_OPENROUTER_MODEL,
+  extractJsonFromModelText,
+  getProviderStatusFromEnv,
+  LMStudioClient,
+  resolveProviderOrder,
+  sanitizeAiDirectorOutput,
+  type AiDirectorStructuredOutput,
+  type ProviderEnvConfig,
+} from './src/engine/llmProviders.ts';
+import type { AiProviderId } from './src/engine/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,6 +63,254 @@ function createGeminiClient(): GoogleGenAI | null {
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
+}
+
+function getProviderEnv(): ProviderEnvConfig {
+  return {
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+    OPENROUTER_MODEL: process.env.OPENROUTER_MODEL,
+    META_AI_API_KEY: process.env.META_AI_API_KEY,
+    MODEL_API_KEY: process.env.MODEL_API_KEY,
+    META_AI_TEAM_ID: process.env.META_AI_TEAM_ID,
+    META_AI_PROJECT_ID: process.env.META_AI_PROJECT_ID,
+    META_AI_MODEL: process.env.META_AI_MODEL,
+    LMSTUDIO_BASE_URL: process.env.LMSTUDIO_BASE_URL,
+    LMSTUDIO_API_TOKEN: process.env.LMSTUDIO_API_TOKEN,
+    LMSTUDIO_MODEL: process.env.LMSTUDIO_MODEL,
+    APP_URL: process.env.APP_URL,
+  };
+}
+
+async function runDirectorAcrossProviders(opts: {
+  requestedProvider?: AiProviderId;
+  prompt: string;
+  artStyleId: string;
+  genreId: string;
+  seed: number;
+  appUrl: string;
+}): Promise<{
+  ok: boolean;
+  usedProvider: Exclude<AiProviderId, 'auto'>;
+  model: string;
+  fallbackUsed: boolean;
+  direction: AiDirectorStructuredOutput;
+  groundingSources: Array<{ title: string; uri: string }>;
+  warnings: string[];
+}> {
+  const env = getProviderEnv();
+  const order = resolveProviderOrder(opts.requestedProvider, env);
+  const warnings: string[] = [];
+  const systemPrompt =
+    'You are MungilEngine Technical Game Director. Preserve explicit creative intent, obey Itel A70 30FPS mobile budgets, and output strictly valid JSON.';
+  const userPrompt = `Design a playable game direction (seed=${opts.seed}, style=${opts.artStyleId}, genre=${opts.genreId}) for user prompt: "${opts.prompt}".
+Respond ONLY with JSON keys: uniqueTitle, directorPersona, storyPlot, funLoopTwist, enemyBehaviorTwist, dubbingRequired (boolean), dubbingReason, dubbingIntroLine, vfxIdea, audioMood.`;
+
+  for (const provider of order) {
+    if (provider === 'offline') {
+      return {
+        ok: true,
+        usedProvider: 'offline',
+        model: 'mungil-zero-gc-v7',
+        fallbackUsed: opts.requestedProvider !== 'offline',
+        direction: buildOfflineDirectorFallback({
+          prompt: opts.prompt,
+          artStyleId: opts.artStyleId,
+          genreId: opts.genreId,
+        }),
+        groundingSources: [],
+        warnings,
+      };
+    }
+
+    if (provider === 'gemini') {
+      const ai = createGeminiClient();
+      if (!ai) {
+        warnings.push('Gemini key unavailable');
+        continue;
+      }
+      try {
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model: GEMINI_MODEL,
+            contents: `${systemPrompt}\n${userPrompt}`,
+            config: { tools: [{ googleSearch: {} }] },
+          }),
+          8500,
+          'Gemini director'
+        );
+        const rawParsed = extractJsonFromModelText(response.text ?? '');
+        const chunks =
+          (response.candidates?.[0]?.groundingMetadata?.groundingChunks as
+            | Array<{ web?: { title?: string; uri?: string } }>
+            | undefined) ?? [];
+        const groundingSources = chunks
+          .filter((c) => typeof c.web?.uri === 'string' && /^https?:\/\//i.test(c.web.uri))
+          .slice(0, 4)
+          .map((c) => ({
+            title: String(c.web?.title || 'Game Design Reference').slice(0, 80),
+            uri: c.web?.uri as string,
+          }));
+        return {
+          ok: true,
+          usedProvider: 'gemini',
+          model: GEMINI_MODEL,
+          fallbackUsed: false,
+          direction: sanitizeAiDirectorOutput(rawParsed, opts.prompt),
+          groundingSources,
+          warnings,
+        };
+      } catch (err) {
+        warnings.push(`Gemini fallback: ${err instanceof Error ? err.message : 'failed'}`);
+      }
+    }
+
+    if (provider === 'openrouter') {
+      const key = env.OPENROUTER_API_KEY?.trim();
+      if (!key) {
+        warnings.push('OpenRouter key unavailable');
+        continue;
+      }
+      const model = env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
+      const spec = buildOpenRouterRequestSpec({
+        apiKey: key,
+        model,
+        systemPrompt,
+        prompt: userPrompt,
+        appUrl: opts.appUrl,
+        appTitle: 'Mungil Engine V7',
+      });
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8500);
+      try {
+        const resp = await fetch(spec.url, {
+          method: 'POST',
+          headers: spec.headers,
+          body: JSON.stringify(spec.body),
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (!resp.ok) {
+          warnings.push(`OpenRouter HTTP ${resp.status}`);
+          continue;
+        }
+        const json = (await resp.json()) as {
+          model?: string;
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const content = String(json.choices?.[0]?.message?.content ?? '');
+        const rawParsed = extractJsonFromModelText(content);
+        return {
+          ok: true,
+          usedProvider: 'openrouter',
+          model: typeof json.model === 'string' ? json.model.slice(0, 80) : model,
+          fallbackUsed: false,
+          direction: sanitizeAiDirectorOutput(rawParsed, opts.prompt),
+          groundingSources: [{ title: 'OpenRouter Structured Inference', uri: 'https://openrouter.ai' }],
+          warnings,
+        };
+      } catch (err) {
+        clearTimeout(timer);
+        warnings.push(`OpenRouter fallback: ${err instanceof Error ? err.message : 'failed'}`);
+      }
+    }
+
+    if (provider === 'meta-ai') {
+      const key = (env.META_AI_API_KEY || env.MODEL_API_KEY)?.trim();
+      if (!key) {
+        warnings.push('Meta AI key unavailable');
+        continue;
+      }
+      const model = env.META_AI_MODEL?.trim() || DEFAULT_META_AI_MODEL;
+      const spec = buildMetaAiRequestSpec({
+        apiKey: key,
+        model,
+        teamId: env.META_AI_TEAM_ID,
+        projectId: env.META_AI_PROJECT_ID,
+        systemPrompt,
+        prompt: userPrompt,
+      });
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8500);
+      try {
+        const resp = await fetch(spec.url, {
+          method: 'POST',
+          headers: spec.headers,
+          body: JSON.stringify(spec.body),
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (!resp.ok) {
+          warnings.push(`Meta AI HTTP ${resp.status}`);
+          continue;
+        }
+        const json = (await resp.json()) as {
+          model?: string;
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const content = String(json.choices?.[0]?.message?.content ?? '');
+        const rawParsed = extractJsonFromModelText(content);
+        return {
+          ok: true,
+          usedProvider: 'meta-ai',
+          model: typeof json.model === 'string' ? json.model.slice(0, 80) : model,
+          fallbackUsed: false,
+          direction: sanitizeAiDirectorOutput(rawParsed, opts.prompt),
+          groundingSources: [{ title: 'Meta Model Platform (Muse)', uri: 'https://dev.meta.ai' }],
+          warnings,
+        };
+      } catch (err) {
+        clearTimeout(timer);
+        warnings.push(`Meta AI fallback: ${err instanceof Error ? err.message : 'failed'}`);
+      }
+    }
+
+    if (provider === 'lmstudio') {
+      const rawUrl = env.LMSTUDIO_BASE_URL?.trim();
+      if (!rawUrl) {
+        warnings.push('LM Studio URL unavailable');
+        continue;
+      }
+      try {
+        const client = new LMStudioClient({
+          baseUrl: rawUrl,
+          apiToken: env.LMSTUDIO_API_TOKEN,
+          timeoutMs: 8500,
+        });
+        const model = await client.llm.model(env.LMSTUDIO_MODEL?.trim() || DEFAULT_LMSTUDIO_MODEL);
+        const result = await model.respond(
+          userPrompt,
+          { structured: { type: 'json', jsonSchema: AI_DIRECTOR_JSON_SCHEMA } },
+          { maxTokens: 700, temperature: 0.35, systemPrompt }
+        );
+        return {
+          ok: true,
+          usedProvider: 'lmstudio',
+          model: result.modelKey,
+          fallbackUsed: false,
+          direction: sanitizeAiDirectorOutput(result.parsed, opts.prompt),
+          groundingSources: [{ title: 'LM Studio Local TS Inference', uri: 'https://lmstudio.ai/docs/typescript' }],
+          warnings,
+        };
+      } catch (err) {
+        warnings.push(`LM Studio fallback: ${err instanceof Error ? err.message : 'failed'}`);
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    usedProvider: 'offline',
+    model: 'mungil-zero-gc-v7',
+    fallbackUsed: true,
+    direction: buildOfflineDirectorFallback({
+      prompt: opts.prompt,
+      artStyleId: opts.artStyleId,
+      genreId: opts.genreId,
+    }),
+    groundingSources: [],
+    warnings,
+  };
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -133,6 +399,7 @@ async function startServer(): Promise<void> {
     const ip = req.ip || req.socket.remoteAddress || 'local';
     const isHeavy =
       req.path.startsWith('/ai/') ||
+      req.path.startsWith('/providers/complete') ||
       req.path === '/github/push' ||
       req.path === '/github/inspect';
     const verdict = (isHeavy ? heavyApiRateLimiter : apiRateLimiter).allow(ip);
@@ -146,14 +413,54 @@ async function startServer(): Promise<void> {
 
   app.get('/api/health', (req: Request, res: Response) => {
     const ghSession = getActiveGitHubSession(req);
+    const providerStatus = getProviderStatusFromEnv(getProviderEnv());
     res.json({
       ok: true,
       engine: 'Mungil Engine V7',
-      aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      aiConfigured: providerStatus.recommendedProvider !== 'offline',
+      recommendedProvider: providerStatus.recommendedProvider,
+      providersConfigured: Object.fromEntries(providerStatus.providers.map((p) => [p.id, p.configured])),
       githubOAuthConfigured: Boolean(process.env.GITHUB_CLIENT_ID?.trim() && process.env.GITHUB_CLIENT_SECRET?.trim()),
       githubAuthenticated: Boolean(ghSession),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.get('/api/providers/status', (_req: Request, res: Response) => {
+    res.json(getProviderStatusFromEnv(getProviderEnv()));
+  });
+
+  app.post('/api/providers/complete', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      provider?: string;
+      prompt?: string;
+      artStyleId?: string;
+      genreId?: string;
+      seed?: number;
+    };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 320) : '';
+    if (!prompt) {
+      res.status(400).json({ ok: false, error: 'prompt is required (1..320 chars).' });
+      return;
+    }
+    const allowedProviders = new Set<AiProviderId>(['auto', 'offline', 'gemini', 'openrouter', 'meta-ai', 'lmstudio']);
+    const requestedProvider: AiProviderId =
+      typeof body.provider === 'string' && allowedProviders.has(body.provider as AiProviderId)
+        ? (body.provider as AiProviderId)
+        : 'auto';
+    const artStyleId = typeof body.artStyleId === 'string' ? body.artStyleId.slice(0, 24) : 'anime';
+    const genreId = typeof body.genreId === 'string' ? body.genreId.slice(0, 32) : 'platformer';
+    const seed = typeof body.seed === 'number' && Number.isFinite(body.seed) ? Math.abs(Math.round(body.seed)) : 777;
+
+    const result = await runDirectorAcrossProviders({
+      requestedProvider,
+      prompt,
+      artStyleId,
+      genreId,
+      seed,
+      appUrl: getAppBaseUrl(req),
+    });
+    res.json(result);
   });
 
   // GitHub OAuth 3P Flow (Iframe-safe Popup + Partitioned HttpOnly Cookie)
@@ -385,17 +692,8 @@ Return a concise JSON spec for title, refinedPrompt (with action verbs like jala
   });
 
   app.post('/api/ai/director', async (req: Request, res: Response) => {
-    const ai = createGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        ok: false,
-        fallbackAvailable: true,
-        error: 'GEMINI_API_KEY is not configured on the server; using offline Creative Director.',
-      });
-      return;
-    }
-
     const body = (req.body ?? {}) as {
+      provider?: string;
       prompt?: string;
       artStyleId?: string;
       genreId?: string;
@@ -405,57 +703,21 @@ Return a concise JSON spec for title, refinedPrompt (with action verbs like jala
     const artStyleId = typeof body.artStyleId === 'string' ? body.artStyleId.slice(0, 24) : 'anime';
     const genreId = typeof body.genreId === 'string' ? body.genreId.slice(0, 32) : 'platformer';
     const seed = typeof body.seed === 'number' && Number.isFinite(body.seed) ? Math.abs(Math.round(body.seed)) : 777;
+    const allowedProviders = new Set<AiProviderId>(['auto', 'offline', 'gemini', 'openrouter', 'meta-ai', 'lmstudio']);
+    const requestedProvider: AiProviderId =
+      typeof body.provider === 'string' && allowedProviders.has(body.provider as AiProviderId)
+        ? (body.provider as AiProviderId)
+        : 'auto';
 
-    try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model: GEMINI_MODEL,
-          contents: `You are a veteran Game Director designing a brand-new, ORIGINAL playable game (seed=${seed}, style=${artStyleId}, genre=${genreId}) inspired by user prompt: "${prompt}".
-Even if given the same prompt twice, invent a unique title, fresh story plot, fun gameplay twist, conditional dubbing decision (dubbingRequired=true ONLY if narrative/RPG/boss voice adds value, false for pure arcade/puzzle), and fantasy VFX/shader idea.
-Also ground genre/reference inspiration using Google Search.
-Respond ONLY with valid JSON (no markdown fences) matching keys: uniqueTitle, directorPersona, storyPlot, funLoopTwist, enemyBehaviorTwist, dubbingRequired (boolean), dubbingReason, dubbingIntroLine, vfxIdea, audioMood.`,
-          config: {
-            tools: [{ googleSearch: {} }],
-          },
-        }),
-        8500,
-        'Gemini director'
-      );
-
-      const raw = (response.text ?? '').trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(raw) as Record<string, unknown>;
-      } catch {
-        parsed = { storyPlot: raw.slice(0, 280) };
-      }
-
-      const chunks =
-        (response.candidates?.[0]?.groundingMetadata?.groundingChunks as
-          | Array<{ web?: { title?: string; uri?: string } }>
-          | undefined) ?? [];
-      const groundingSources = chunks
-        .filter((c) => typeof c.web?.uri === 'string' && /^https?:\/\//i.test(c.web.uri))
-        .slice(0, 4)
-        .map((c) => ({
-          title: c.web?.title || 'Game Design Reference',
-          uri: c.web?.uri as string,
-        }));
-
-      res.json({
-        ok: true,
-        model: GEMINI_MODEL,
-        direction: parsed,
-        groundingSources,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Upstream AI Director request failed';
-      res.status(502).json({
-        ok: false,
-        fallbackAvailable: true,
-        error: msg,
-      });
-    }
+    const result = await runDirectorAcrossProviders({
+      requestedProvider,
+      prompt,
+      artStyleId,
+      genreId,
+      seed,
+      appUrl: getAppBaseUrl(req),
+    });
+    res.json(result);
   });
 
   app.post('/api/ai/custom-module', async (req: Request, res: Response) => {
@@ -520,6 +782,22 @@ Return speedMulDelta (-0.3 to 0.5), gravityMulDelta (-0.5 to 0.5), moduleTitle, 
         error: msg,
       });
     }
+  });
+
+  app.post('/api/production/compile', (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as { brief?: string; seed?: number; targetTier?: string };
+    const brief = typeof body.brief === 'string' ? body.brief.trim().slice(0, 600) : '';
+    if (!brief) {
+      res.status(400).json({ ok: false, error: 'brief is required (1..600 chars).' });
+      return;
+    }
+    const seed = typeof body.seed === 'number' && Number.isFinite(body.seed) ? Math.abs(Math.round(body.seed)) : 1337;
+    const targetTier = body.targetTier === 'mid' || body.targetTier === 'hd' ? body.targetTier : 'eco';
+    const pkg = compileGameProductionPackage(brief, { seed, targetTier });
+    res.json({
+      ok: pkg.validationReport.status !== 'failed',
+      package: pkg,
+    });
   });
 
   app.post('/api/github/inspect', async (req: Request, res: Response) => {

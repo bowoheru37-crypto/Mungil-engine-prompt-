@@ -8,10 +8,10 @@
  * - Fantasy VFX & Shaders: Lightweight GLSL shader snippets + pooled particle presets for skills
  */
 
-import { fnv1a32 } from './binaryFoundation';
-import { computeSmoothVertexNormals } from './humanoid3d';
-import { analyzeRgbaToStyledAsset } from './imageToAsset';
-import { SPACE3D_CONSTANTS } from './qolbuSpace3d';
+import { fnv1a32 } from './binaryFoundation.ts';
+import { computeSmoothVertexNormals } from './humanoid3d.ts';
+import { analyzeRgbaToStyledAsset } from './imageToAsset.ts';
+import { SPACE3D_CONSTANTS } from './qolbuSpace3d.ts';
 import type {
   ArtStyleId,
   AudioAssetAnalysis,
@@ -30,7 +30,7 @@ import type {
   VideoBinaryHeaderInfo,
   VideoMotionAnalysis,
   WeatherKind,
-} from './types';
+} from './types.ts';
 
 const ITEL_A70_TRI_BUDGET = SPACE3D_CONSTANTS.CHAR_TRIS_LIMIT; // 800
 

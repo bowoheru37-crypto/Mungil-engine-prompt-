@@ -4,10 +4,10 @@
  * and UI Layout generation runs without GC spikes on Itel A70 / low-RAM Android.
  */
 
-import { getStyleSpec } from './artStyles';
-import { assetManager } from './assetManager';
-import { createXorshift32, fnv1a32 } from './binaryFoundation';
-import { QOLBU_CONSTANTS } from './qolbuCore';
+import { getStyleSpec } from './artStyles.ts';
+import { assetManager } from './assetManager.ts';
+import { createXorshift32, fnv1a32 } from './binaryFoundation.ts';
+import { QOLBU_CONSTANTS } from './qolbuCore.ts';
 import type {
   ArtStyleId,
   EnemyArchetype,
@@ -18,7 +18,7 @@ import type {
   ProceduralUiZone,
   TouchControlConfig,
   WeatherKind,
-} from './types';
+} from './types.ts';
 
 // Pre-allocated Zero-GC scratch buffers (fixed ~6 KB total)
 const HEIGHT_SCRATCH = new Float32Array(256);

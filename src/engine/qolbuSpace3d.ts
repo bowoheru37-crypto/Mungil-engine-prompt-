@@ -13,7 +13,7 @@
  *     - 3 Standard Cameras: Camera A (Fixed Isometric), Camera B (Follow 3/4), Camera C (FPS Raycast)
  */
 
-import type { Camera3DPresetId, HybridRender5Mode } from './types';
+import type { Camera3DPresetId, HybridRender5Mode } from './types.ts';
 
 export const SPACE3D_CONSTANTS = {
   MAX_ENTITIES: 128,

@@ -8,12 +8,14 @@ import { StudioWorkspace } from './components/StudioWorkspace';
 import { DEFAULT_STYLE_OVERRIDES } from './engine/artStyles';
 import { soundEngine } from './engine/audio';
 import { compileBytecode, MungilEngineApi, runBytecodeVm } from './engine/bytecode';
+import { assembleAsmToMgc2, decodeMgc2Cartridge, executeMgc2Cartridge } from './engine/cartridgeMgc2';
 import { GENRE_TEMPLATES } from './engine/catalogs';
 import { createDeviceProfile } from './engine/deviceProfiler';
 import { forgeCompleteGamePackage } from './engine/gameForgePipeline';
 import {
   createLevelWorld,
   extractWorldSaveProgress,
+  pushGameDialog,
   restoreWorldFromSave,
   toHudSnapshot,
   type GameWorld,
@@ -22,7 +24,6 @@ import { generateCharacter, generateMusicTrack } from './engine/generators';
 import { FANTASY_VFX_SHADER_PRESETS } from './engine/mediaProcessors';
 import {
   buildSavePayload,
-  deleteSlotLocal,
   deleteUserLibraryGame,
   getLatestSaveSlot,
   incrementPublishedGamePlays,
@@ -57,10 +58,14 @@ import type {
   FantasyVfxShaderSpec,
   GameShellState,
   GeneratedCharacterSpec,
+  GeneratedCoverAssetSpec,
   GeneratedGameBlueprintSpec,
   GeneratedGddPlan,
   GeneratedMesh3DSpec,
+  GeneratedSceneAssetSpec,
+  GeneratedStateMachineSpec,
   GeneratedTrackSpec,
+  GeneratedUiScreenAssetSpec,
   GenreTemplate,
   HudSnapshot,
   HybridRender5Mode,
@@ -97,8 +102,13 @@ export default function App() {
   const [activeEditorGen, setActiveEditorGen] = useState<EditorGeneratorTab>('image');
 
   const [customCharacter, setCustomCharacter] = useState<GeneratedCharacterSpec | null>(null);
+  const [customCover, setCustomCover] = useState<GeneratedCoverAssetSpec | null>(null);
   const [customPropMesh, setCustomPropMesh] = useState<GeneratedMesh3DSpec | null>(null);
   const [customBgmTrack, setCustomBgmTrack] = useState<GeneratedTrackSpec | null>(null);
+  const [activeSceneAsset, setActiveSceneAsset] = useState<GeneratedSceneAssetSpec | null>(null);
+  const [activeUiAsset, setActiveUiAsset] = useState<GeneratedUiScreenAssetSpec | null>(null);
+  const [activeMovementFsm, setActiveMovementFsm] = useState<GeneratedStateMachineSpec | null>(null);
+  const [cartridgeMgc2, setCartridgeMgc2] = useState<{ bytes: Uint8Array; asm: string; crcHex: string } | null>(null);
   const [activeVfxShader, setActiveVfxShader] = useState<FantasyVfxShaderSpec>(() => FANTASY_VFX_SHADER_PRESETS[0]);
   const [dubbingEnabled, setDubbingEnabled] = useState(false);
   const [activeDirectorPlan, setActiveDirectorPlan] = useState<DirectorCreativePlan | null>(null);
@@ -169,8 +179,7 @@ export default function App() {
     setBestScoreState(updated);
   }, []);
 
-  const [analyticsEnabled] = useState(true);
-  const [analytics, setAnalytics] = useState<AnalyticsSummary>(() => loadAnalytics());
+  const analyticsRef = useRef<AnalyticsSummary>(loadAnalytics());
   const [saveRevision, setSaveRevision] = useState(0);
   const genTimerRef = useRef<number | null>(null);
 
@@ -231,21 +240,19 @@ export default function App() {
 
   const recordAnalytics = useCallback(
     (evt: { killsDelta: number; parriesDelta: number; clearedDelta: number; fps: number }) => {
-      if (!analyticsEnabled) return;
-      setAnalytics((prev) => {
-        const next: AnalyticsSummary = {
-          ...prev,
-          enemiesDefeated: prev.enemiesDefeated + evt.killsDelta,
-          parriesLanded: prev.parriesLanded + evt.parriesDelta,
-          levelsCleared: prev.levelsCleared + evt.clearedDelta,
-          avgFps: Math.round((prev.avgFps * 4 + evt.fps) / 5),
-          lastEvent: evt.clearedDelta > 0 ? 'Level cleared' : evt.parriesDelta > 0 ? 'Parry landed' : prev.lastEvent,
-        };
-        saveAnalytics(next);
-        return next;
-      });
+      const prev = analyticsRef.current;
+      const next: AnalyticsSummary = {
+        ...prev,
+        enemiesDefeated: prev.enemiesDefeated + evt.killsDelta,
+        parriesLanded: prev.parriesLanded + evt.parriesDelta,
+        levelsCleared: prev.levelsCleared + evt.clearedDelta,
+        avgFps: Math.round((prev.avgFps * 4 + evt.fps) / 5),
+        lastEvent: evt.clearedDelta > 0 ? 'Level cleared' : evt.parriesDelta > 0 ? 'Parry landed' : prev.lastEvent,
+      };
+      analyticsRef.current = next;
+      saveAnalytics(next);
     },
-    [analyticsEnabled]
+    []
   );
 
   const applyTraitsChange = useCallback(
@@ -326,6 +333,7 @@ export default function App() {
       Math.abs(((Date.now() * 2654435761) ^ Math.floor(Math.random() * 0xffffffff)) % 99999) + 101;
     const forged = forgeCompleteGamePackage(seed, promptText, traits);
     const bp = forged.blueprint;
+    const boot = executeMgc2Cartridge(forged.cartridgeBytes);
 
     setActiveBlueprint(bp);
     setActiveGdd(forged.gdd);
@@ -334,42 +342,62 @@ export default function App() {
     setDubbingEnabled(forged.directorPlan.dubbingRequired);
     setGameName(bp.title);
     setActiveGenreId(bp.genreId);
-    setRenderMode(bp.renderMode);
-    setPhysicsMode(bp.physicsMode);
+    setRenderMode(boot.simOverrides.renderMode);
+    setPhysicsMode(boot.simOverrides.physicsMode);
     setCameraPreset(bp.cameraPreset);
     setHybridMode(bp.hybridMode);
     setAiMode(bp.aiMode);
-    setSpeedMul(bp.speedMul);
-    setGravityMul(bp.gravityMul);
+    setSpeedMul(boot.simOverrides.speedMul);
+    setGravityMul(boot.simOverrides.gravityMul);
     setWeather(forged.specV2.weather);
     setActiveLevel(1);
 
-    const hero = generateCharacter(
-      bp.seed,
-      bp.connectorId === 'pseudo_3d_zstack' || bp.renderMode === '3D Ringan' ? '3D-Stack' : '2D',
-      undefined,
-      traits,
-      promptText
-    );
-    setCustomCharacter(hero);
+    // Keep exact user-uploaded character lossless if equipped; otherwise equip the forged hero
+    const activeHero =
+      customCharacter?.customUploadAvatar && customCharacter?.preserveOriginalGraphics
+        ? { ...customCharacter, hairStyle: traits.hairStyle, skillStyle: traits.skillStyle }
+        : forged.hero;
+    setCustomCharacter(activeHero);
+    setCustomCover(forged.coverAsset);
+    setCustomPropMesh(forged.propMesh);
+    setActiveSceneAsset(forged.sceneAsset);
+    setActiveUiAsset(forged.uiAsset);
+    setActiveMovementFsm(forged.movementFsm);
+    setCartridgeMgc2({
+      bytes: forged.cartridgeBytes,
+      asm: forged.cartridgeAsm,
+      crcHex: forged.cartridgeCrcHex,
+    });
 
     const track: GeneratedTrackSpec =
       forged.bgmTrack ?? generateMusicTrack(bp.seed, 'pentatonic', 128, traits.modelId, 'heroic');
     setCustomBgmTrack(track);
     soundEngine.setPreferredCustomTrack(track);
+    soundEngine.applySfxPack(forged.sfxPack);
 
     const nowIso = new Date().toISOString();
     setAudiovisualLibrary((prev) => [
       {
+        id: `gen_cover_${bp.seed}`,
+        mediaKind: 'image',
+        subKind: 'cover',
+        title: forged.coverAsset.title,
+        prompt: promptText,
+        seed: forged.coverAsset.seed,
+        createdAt: nowIso,
+        traits,
+        payload: forged.coverAsset,
+      },
+      {
         id: `gen_hero_${bp.seed}`,
         mediaKind: 'image',
         subKind: 'character',
-        title: `${hero.name} (${traits.hairStyle})`,
+        title: `${activeHero.name} (${traits.hairStyle})`,
         prompt: promptText,
         seed: bp.seed,
         createdAt: nowIso,
         traits,
-        payload: hero,
+        payload: activeHero,
       },
       {
         id: `gen_scene_${bp.seed}`,
@@ -435,15 +463,33 @@ export default function App() {
       blueprint: bp,
       gdd: forged.gdd,
       directorPlan: forged.directorPlan,
+      coverAsset: forged.coverAsset,
+      propMesh: forged.propMesh,
+      sfxPack: forged.sfxPack,
+      sceneAsset: forged.sceneAsset,
+      uiAsset: forged.uiAsset,
+      movementFsm: forged.movementFsm,
+      cartridgeAsm: forged.cartridgeAsm,
+      cartridgeSizeBytes: forged.cartridgeBytes.byteLength,
     };
     setActivePublishedId(entryId);
     setUserGameLibrary(saveGameToUserLibrary(newEntry));
 
     const nextWorld = createLevelWorld(1, undefined, bp.genreId);
-    nextWorld.dialogue =
-      forged.directorPlan.dubbingRequired && forged.directorPlan.dubbingLines[0]
-        ? `${forged.directorPlan.dubbingLines[0].speaker}: ${forged.directorPlan.dubbingLines[0].text}`
-        : `${bp.title}: ${bp.levelQuests[0]?.objective ?? 'Collect Shards!'}`;
+    if (forged.directorPlan.dubbingRequired && forged.directorPlan.dubbingLines.length > 0) {
+      nextWorld.dialogue = `${forged.directorPlan.dubbingLines[0].speaker}: ${forged.directorPlan.dubbingLines[0].text}`;
+      forged.directorPlan.dubbingLines.forEach((line, idx) => {
+        pushGameDialog(nextWorld, {
+          id: `dub_forge_${bp.seed}_${idx}`,
+          speaker: line.speaker,
+          mood: idx === 0 ? 'heroic' : 'boss',
+          text: line.text,
+          durationSec: Math.max(3.2, line.durationSec),
+        });
+      });
+    } else {
+      nextWorld.dialogue = `${bp.title}: ${bp.levelQuests[0]?.objective ?? 'Collect Shards!'}`;
+    }
     worldRef.current = nextWorld;
     setHud(
       toHudSnapshot(nextWorld, {
@@ -462,11 +508,11 @@ export default function App() {
       setShellState('playing');
       soundEngine.setMuted(muted);
       soundEngine.startTracker(1);
-      if (forged.directorPlan.dubbingRequired) {
-        soundEngine.playUploadedDubbing();
+      if (forged.directorPlan.dubbingRequired && forged.directorPlan.dubbingLines[0]) {
+        soundEngine.speakDubbingCue(forged.directorPlan.dubbingLines[0]);
       }
     }, 980);
-  }, [deviceProfile.dynamicScale, deviceProfile.powerSaveActive, deviceProfile.targetFps, muted, promptText, traits]);
+  }, [customCharacter, deviceProfile.dynamicScale, deviceProfile.powerSaveActive, deviceProfile.targetFps, muted, promptText, traits]);
 
   const handleLaunchPublishedGame = useCallback(
     (entry: PublishedGameEntry) => {
@@ -474,6 +520,9 @@ export default function App() {
       setActivePublishedId(entry.id);
       setActiveBlueprint(bp);
       setActiveGdd(entry.gdd);
+      setActiveDirectorPlan(entry.directorPlan ?? null);
+      if (entry.directorPlan?.vfxShader) setActiveVfxShader(entry.directorPlan.vfxShader);
+      setDubbingEnabled(Boolean(entry.directorPlan?.dubbingRequired));
       setPromptText(entry.prompt);
       setTraits(entry.traits);
       setGameName(entry.title);
@@ -495,18 +544,45 @@ export default function App() {
         entry.prompt
       );
       setCustomCharacter(hero);
+      setCustomCover(entry.coverAsset ?? null);
+      setCustomPropMesh(entry.propMesh ?? null);
+      setActiveSceneAsset(entry.sceneAsset ?? null);
+      setActiveUiAsset(entry.uiAsset ?? null);
+      setActiveMovementFsm(entry.movementFsm ?? null);
 
       const track =
         bp.bgmTrack ?? generateMusicTrack(bp.seed, 'pentatonic', 128, entry.traits.modelId, 'heroic');
       setCustomBgmTrack(track);
       soundEngine.setPreferredCustomTrack(track);
+      soundEngine.applySfxPack(entry.sfxPack ?? null);
+
+      if (entry.cartridgeAsm) {
+        try {
+          const bytes = assembleAsmToMgc2(entry.cartridgeAsm);
+          const dec = decodeMgc2Cartridge(bytes);
+          setCartridgeMgc2({ bytes, asm: entry.cartridgeAsm, crcHex: dec.payloadCrcHex });
+        } catch {
+          setCartridgeMgc2(null);
+        }
+      }
 
       const updatedLibs = incrementPublishedGamePlays(entry.id);
       setUserGameLibrary(updatedLibs.userLibrary);
       setPublicGameLibrary(updatedLibs.publicLibrary);
 
       const nextWorld = createLevelWorld(1, undefined, bp.genreId);
-      nextWorld.dialogue = `${entry.title}: ${bp.levelQuests[0]?.objective ?? 'Collect Shards!'}`;
+      if (entry.directorPlan?.dubbingRequired && entry.directorPlan.dubbingLines[0]) {
+        nextWorld.dialogue = `${entry.directorPlan.dubbingLines[0].speaker}: ${entry.directorPlan.dubbingLines[0].text}`;
+        pushGameDialog(nextWorld, {
+          id: `dub_pub_${bp.seed}`,
+          speaker: entry.directorPlan.dubbingLines[0].speaker,
+          mood: 'heroic',
+          text: entry.directorPlan.dubbingLines[0].text,
+          durationSec: 4.0,
+        });
+      } else {
+        nextWorld.dialogue = `${entry.title}: ${bp.levelQuests[0]?.objective ?? 'Collect Shards!'}`;
+      }
       worldRef.current = nextWorld;
       setHud(
         toHudSnapshot(nextWorld, {
@@ -520,6 +596,9 @@ export default function App() {
       setShellState('playing');
       soundEngine.setMuted(muted);
       soundEngine.startTracker(1);
+      if (entry.directorPlan?.dubbingRequired && entry.directorPlan.dubbingLines[0]) {
+        soundEngine.speakDubbingCue(entry.directorPlan.dubbingLines[0]);
+      }
     },
     [deviceProfile.dynamicScale, deviceProfile.powerSaveActive, deviceProfile.targetFps, muted]
   );
@@ -547,6 +626,14 @@ export default function App() {
             traits,
             blueprint: activeBlueprint ?? forged.blueprint,
             gdd: activeGdd ?? forged.gdd,
+            directorPlan: activeDirectorPlan ?? forged.directorPlan,
+            coverAsset: customCover ?? forged.coverAsset,
+            propMesh: customPropMesh ?? forged.propMesh,
+            sceneAsset: activeSceneAsset ?? forged.sceneAsset,
+            uiAsset: activeUiAsset ?? forged.uiAsset,
+            movementFsm: activeMovementFsm ?? forged.movementFsm,
+            cartridgeAsm: cartridgeMgc2?.asm ?? forged.cartridgeAsm,
+            cartridgeSizeBytes: cartridgeMgc2?.bytes.byteLength ?? forged.cartridgeBytes.byteLength,
           };
         }
       }
@@ -554,7 +641,22 @@ export default function App() {
       setUserGameLibrary(res.userLibrary);
       setPublicGameLibrary(res.publicLibrary);
     },
-    [activeBlueprint, activeGdd, activePublishedId, gameName, promptText, traits, userGameLibrary]
+    [
+      activeBlueprint,
+      activeDirectorPlan,
+      activeGdd,
+      activeMovementFsm,
+      activePublishedId,
+      activeSceneAsset,
+      activeUiAsset,
+      cartridgeMgc2,
+      customCover,
+      customPropMesh,
+      gameName,
+      promptText,
+      traits,
+      userGameLibrary,
+    ]
   );
 
   const handleDeleteUserGame = useCallback((id: string) => {
@@ -662,9 +764,23 @@ export default function App() {
     []
   );
 
-  void analytics;
-  void deleteSlotLocal;
-  void extraRules;
+  const handleApplyCartridgeAsm = useCallback((asmSource: string): { ok: boolean; bytesLen?: number; crcHex?: string; error?: string } => {
+    try {
+      const bytes = assembleAsmToMgc2(asmSource);
+      const boot = executeMgc2Cartridge(bytes);
+      setCartridgeMgc2({ bytes, asm: asmSource, crcHex: boot.cartridge.payloadCrcHex });
+      setGameName(boot.cartridge.title);
+      setActiveGenreId(boot.cartridge.genreId);
+      setRenderMode(boot.simOverrides.renderMode);
+      setPhysicsMode(boot.simOverrides.physicsMode);
+      setSpeedMul(boot.simOverrides.speedMul);
+      setGravityMul(boot.simOverrides.gravityMul);
+      setTraits((prev) => ({ ...prev, ...boot.cartridge.traits }));
+      return { ok: true, bytesLen: bytes.byteLength, crcHex: boot.cartridge.payloadCrcHex };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Invalid MASM source' };
+    }
+  }, []);
 
   let screenNode: ReactNode;
 
@@ -713,6 +829,10 @@ export default function App() {
         traits={traits}
         gdd={activeGdd}
         directorPlan={activeDirectorPlan}
+        coverAsset={customCover}
+        hero={customCharacter}
+        cartridgeSizeBytes={cartridgeMgc2?.bytes.byteLength}
+        cartridgeCrcHex={cartridgeMgc2?.crcHex}
         onCancel={() => {
           if (genTimerRef.current !== null) {
             window.clearTimeout(genTimerRef.current);
@@ -755,6 +875,13 @@ export default function App() {
         isOnline={isOnline}
         customCharacter={customCharacter}
         setCustomCharacter={setCustomCharacter}
+        customCover={customCover}
+        onApplyCover={setCustomCover}
+        onApplySceneAsset={setActiveSceneAsset}
+        onApplyUiAsset={setActiveUiAsset}
+        onApplyMovementFsm={setActiveMovementFsm}
+        cartridgeMgc2={cartridgeMgc2}
+        onApplyCartridgeAsm={handleApplyCartridgeAsm}
         activeBgmTrack={customBgmTrack}
         onApplyBgmTrack={handleApplyBgmTrack}
         audiovisualLibrary={audiovisualLibrary}
@@ -854,8 +981,12 @@ export default function App() {
         }}
         customCharacter={customCharacter}
         customPropMesh={customPropMesh}
+        sceneAsset={activeSceneAsset}
+        uiAsset={activeUiAsset}
+        movementFsm={activeMovementFsm}
         activeVfxShader={activeVfxShader}
         activeGdd={activeGdd}
+        eventRules={extraRules}
         onPublishToPublic={() => handlePublishToPublic()}
         onRecordAnalytics={recordAnalytics}
         worldRefExternal={worldRef}

@@ -1,7 +1,7 @@
-import { Box, Download, ImagePlus, Layers, LayoutTemplate, Sparkles, Upload, User } from 'lucide-react';
+import { BookOpen, Box, Download, ImagePlus, Layers, LayoutTemplate, Sparkles, Upload, User } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
-import { drawBowoCharacter, drawGroundTile, drawTreeAsset, getStyleSpec } from '../../engine/artStyles';
+import { drawBowoCharacter, drawGroundTile, drawTreeAsset, getStyleSpec, renderGameCoverToCanvas } from '../../engine/artStyles';
 import { soundEngine } from '../../engine/audio';
 import { encodeIndexedImage, hexPaletteToRgba } from '../../engine/binaryFoundation';
 import {
@@ -14,6 +14,7 @@ import {
   ATELIER_PRESETS,
   extrudeImageAnalysisToMesh3D,
   generateCharacter,
+  generateGameCoverAsset,
   generateImageSpriteFromPrompt,
   generateMesh3DFromPrompt,
   generateSceneBackdropAsset,
@@ -42,6 +43,7 @@ import type {
   FreeAssetCategory,
   FreeAssetEntry,
   GeneratedCharacterSpec,
+  GeneratedCoverAssetSpec,
   GeneratedMesh3DSpec,
   GeneratedSceneAssetSpec,
   GeneratedUiScreenAssetSpec,
@@ -54,7 +56,7 @@ import type {
 } from '../../engine/types';
 import { importUniversalAssetBytes } from '../../engine/universalAssetImporter';
 
-type ImageSubMode = 'character' | 'scene' | 'ui' | 'mesh3d' | 'upload';
+type ImageSubMode = 'character' | 'cover' | 'scene' | 'ui' | 'mesh3d' | 'upload';
 
 interface EditorImageGeneratorProps {
   promptText: string;
@@ -65,6 +67,10 @@ interface EditorImageGeneratorProps {
   styleOverrides: StyleOverrides;
   customCharacter: GeneratedCharacterSpec | null;
   onApplyCharacter: (char: GeneratedCharacterSpec | null) => void;
+  customCover?: GeneratedCoverAssetSpec | null;
+  onApplyCover?: (cover: GeneratedCoverAssetSpec | null) => void;
+  onApplySceneAsset?: (scene: GeneratedSceneAssetSpec | null) => void;
+  onApplyUiAsset?: (ui: GeneratedUiScreenAssetSpec | null) => void;
   onApplyPropMesh?: (mesh: GeneratedMesh3DSpec | null) => void;
   cameraPreset: Camera3DPresetId;
   onSaveAsset: (item: AudiovisualAssetItem) => void;
@@ -101,6 +107,10 @@ export function EditorImageGenerator({
   styleOverrides,
   customCharacter,
   onApplyCharacter,
+  customCover,
+  onApplyCover,
+  onApplySceneAsset,
+  onApplyUiAsset,
   onApplyPropMesh,
   cameraPreset,
   onSaveAsset,
@@ -125,6 +135,12 @@ export function EditorImageGenerator({
     })
   );
   const charCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Cover state
+  const [coverSpec, setCoverSpec] = useState<GeneratedCoverAssetSpec>(
+    () => customCover ?? generateGameCoverAsset(seed, promptText, traits.artStyleId, traits, charSpec)
+  );
+  const coverCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Scene state
   const [sceneSpec, setSceneSpec] = useState<GeneratedSceneAssetSpec>(() =>
@@ -246,6 +262,22 @@ export function EditorImageGenerator({
     rafId = window.requestAnimationFrame(loop);
     return () => window.cancelAnimationFrame(rafId);
   }, [charDim, charPose, charSpec, spriteSpec, style, styleOverrides, subMode, traits.hairStyle, traits.skillStyle]);
+
+  // Sync cover when regenerated externally
+  useEffect(() => {
+    if (!customCover) return;
+    setCoverSpec(customCover);
+  }, [customCover]);
+
+  // Game Cover key-art render
+  useEffect(() => {
+    if (subMode !== 'cover') return;
+    const canvas = coverCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    renderGameCoverToCanvas(ctx, canvas.width, canvas.height, coverSpec, style, charSpec, styleOverrides);
+  }, [charSpec, coverSpec, style, styleOverrides, subMode]);
 
   // Scene canvas render
   useEffect(() => {
@@ -455,6 +487,11 @@ export function EditorImageGenerator({
       setStatusMsg(
         `Generated & equipped ${nextChar.name} (${nextChar.silhouetteTag ?? `${nextChar.archetype} · ${traits.hairStyle}`})`
       );
+    } else if (subMode === 'cover') {
+      const nextCover = generateGameCoverAsset(nextSeed, promptText, traits.artStyleId, traits, charSpec);
+      setCoverSpec(nextCover);
+      onApplyCover?.(nextCover);
+      setStatusMsg(`Generated Game Cover "${nextCover.title}" (${nextCover.motif})`);
     } else if (subMode === 'scene') {
       const nextScene = generateSceneBackdropAsset(
         nextSeed,
@@ -808,6 +845,18 @@ export function EditorImageGenerator({
         traits,
         payload: charSpec,
       });
+    } else if (subMode === 'cover') {
+      onSaveAsset({
+        id,
+        mediaKind: 'image',
+        subKind: 'cover',
+        title: coverSpec.title,
+        prompt: promptText,
+        seed: coverSpec.seed,
+        createdAt: new Date().toISOString(),
+        traits,
+        payload: coverSpec,
+      });
     } else if (subMode === 'scene') {
       onSaveAsset({
         id,
@@ -880,13 +929,15 @@ export function EditorImageGenerator({
     const activeCanvas =
       subMode === 'character'
         ? charCanvasRef.current
-        : subMode === 'scene'
-          ? sceneCanvasRef.current
-          : subMode === 'ui'
-            ? uiCanvasRef.current
-            : subMode === 'mesh3d'
-              ? meshCanvasRef.current
-              : uploadCanvasRef.current;
+        : subMode === 'cover'
+          ? coverCanvasRef.current
+          : subMode === 'scene'
+            ? sceneCanvasRef.current
+            : subMode === 'ui'
+              ? uiCanvasRef.current
+              : subMode === 'mesh3d'
+                ? meshCanvasRef.current
+                : uploadCanvasRef.current;
     if (!activeCanvas) return;
     const url = activeCanvas.toDataURL('image/png');
     const a = document.createElement('a');
@@ -898,6 +949,7 @@ export function EditorImageGenerator({
 
   const modes: Array<{ id: ImageSubMode; label: string; icon: typeof User }> = [
     { id: 'character', label: 'Character', icon: User },
+    { id: 'cover', label: 'Game Cover', icon: BookOpen },
     { id: 'scene', label: 'Game Scene', icon: Layers },
     { id: 'ui', label: 'Game UI', icon: LayoutTemplate },
     { id: 'mesh3d', label: '3D Low-Poly', icon: Box },
@@ -991,6 +1043,14 @@ export function EditorImageGenerator({
               </div>
             </div>
           )}
+          {subMode === 'cover' && (
+            <canvas
+              ref={coverCanvasRef}
+              width={480}
+              height={270}
+              className="aspect-video w-full rounded-xl border border-(--border) bg-slate-950"
+            />
+          )}
           {subMode === 'scene' && (
             <canvas
               ref={sceneCanvasRef}
@@ -1074,6 +1134,45 @@ export function EditorImageGenerator({
                   />
                 </label>
               </>
+            )}
+            {subMode === 'cover' && onApplyCover && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playSfx('ui_click');
+                  onApplyCover(coverSpec);
+                  setStatusMsg(`Applied cover "${coverSpec.title}" to active game`);
+                }}
+                className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
+              >
+                Apply Cover to Game
+              </button>
+            )}
+            {subMode === 'scene' && onApplySceneAsset && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playSfx('ui_click');
+                  onApplySceneAsset(sceneSpec);
+                  setStatusMsg(`Applied parallax scene "${sceneSpec.title}" to Game`);
+                }}
+                className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
+              >
+                Apply Scene to Game
+              </button>
+            )}
+            {subMode === 'ui' && onApplyUiAsset && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playSfx('ui_click');
+                  onApplyUiAsset(uiSpec);
+                  setStatusMsg(`Applied HUD theme "${uiSpec.title}" to Game`);
+                }}
+                className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
+              >
+                Apply UI Theme
+              </button>
             )}
             {subMode === 'upload' && uploadedAnalysis && (
               <button
@@ -1332,6 +1431,36 @@ export function EditorImageGenerator({
                 })}
               </div>
             </>
+          )}
+
+          {subMode === 'cover' && (
+            <div className="space-y-2.5 text-xs text-(--muted)">
+              <div>
+                Cover Title: <strong className="text-(--text)">{coverSpec.title}</strong>
+              </div>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-(--muted)">Key-Art Motif</span>
+                <select
+                  value={coverSpec.motif}
+                  onChange={(e) =>
+                    setCoverSpec({
+                      ...coverSpec,
+                      motif: e.target.value as GeneratedCoverAssetSpec['motif'],
+                    })
+                  }
+                  className="touch-btn w-full rounded-xl border border-(--border) bg-(--surface-2) px-2.5 text-xs font-semibold text-(--text)"
+                >
+                  {(['blade', 'crystal', 'citadel', 'starfighter', 'crown', 'portal'] as const).map((motif) => (
+                    <option key={motif} value={motif}>
+                      {motif.toUpperCase()}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="font-mono-num text-[11px]">
+                Aspect: {coverSpec.aspectRatio} · Style: {coverSpec.styleId}
+              </div>
+            </div>
           )}
 
           {subMode === 'scene' && (

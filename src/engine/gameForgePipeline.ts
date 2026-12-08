@@ -5,23 +5,32 @@
  * Auto-Optimization Engine (Itel A70 Budget Guard) -> Complete Playable Package.
  */
 
-import { parseGamePromptIntentV2 } from './binaryFoundation';
-import { matchFreeAssetsForPrompt } from './freeAssetsCatalog';
-import { gameAtlasManager } from './gameAtlas';
+import { parseGamePromptIntentV2 } from './binaryFoundation.ts';
+import {
+  compileBlueprintToMgc2,
+  decodeMgc2Cartridge,
+  disassembleMgc2ToAsm,
+} from './cartridgeMgc2.ts';
+import { matchFreeAssetsForPrompt } from './freeAssetsCatalog.ts';
+import { gameAtlasManager } from './gameAtlas.ts';
 import {
   generateCharacter,
   generateCompleteGameBlueprint,
   generateCutsceneSpec,
   generateDubbingSubtitleSpec,
+  generateGameCoverAsset,
+  generateMesh3DFromPrompt,
   generateMusicTrack,
   generateSceneBackdropAsset,
+  generateSfxPack,
+  generateStateMachineSpec,
   generateUiScreenAsset,
   measurePipelineBudget,
-} from './generators';
-import { getFantasyVfxPreset } from './mediaProcessors';
-import { SPACE3D_CONSTANTS } from './qolbuSpace3d';
-import { searchTop50EngineReferences } from './top50Engines';
-import { DEFAULT_PROMPT_TRAITS, getBehaviorConfig, getMovementConfig, getSkillConfig } from './traitOptions';
+} from './generators.ts';
+import { getFantasyVfxPreset } from './mediaProcessors.ts';
+import { SPACE3D_CONSTANTS } from './qolbuSpace3d.ts';
+import { searchTop50EngineReferences } from './top50Engines.ts';
+import { DEFAULT_PROMPT_TRAITS, getBehaviorConfig, getMovementConfig, getSkillConfig } from './traitOptions.ts';
 import type {
   ArtStyleId,
   AutoOptimizationReport,
@@ -32,17 +41,21 @@ import type {
   EventSheetRule,
   GameSpecV2,
   GeneratedCharacterSpec,
+  GeneratedCoverAssetSpec,
   GeneratedCutsceneSpec,
   GeneratedGameBlueprintSpec,
   GeneratedGddPlan,
+  GeneratedMesh3DSpec,
   GeneratedSceneAssetSpec,
+  GeneratedSfxPackSpec,
+  GeneratedStateMachineSpec,
   GeneratedTrackSpec,
   GeneratedUiScreenAssetSpec,
   PromptGenerationTraits,
   ReferenceAssetRecord,
   ReferenceProjectMatch,
   WeatherKind,
-} from './types';
+} from './types.ts';
 
 interface ReferenceProjectCatalogItem extends Omit<ReferenceProjectMatch, 'matchedScore'> {
   keywords: string[];
@@ -470,11 +483,18 @@ export interface ForgedGamePackage {
   gdd: GeneratedGddPlan;
   optimization: AutoOptimizationReport;
   hero: GeneratedCharacterSpec;
+  coverAsset: GeneratedCoverAssetSpec;
+  propMesh: GeneratedMesh3DSpec;
+  sfxPack: GeneratedSfxPackSpec;
   sceneAsset: GeneratedSceneAssetSpec;
   uiAsset: GeneratedUiScreenAssetSpec;
   bgmTrack: GeneratedTrackSpec;
   cutscene: GeneratedCutsceneSpec;
+  movementFsm: GeneratedStateMachineSpec;
   directorPlan: DirectorCreativePlan;
+  cartridgeBytes: Uint8Array;
+  cartridgeAsm: string;
+  cartridgeCrcHex: string;
 }
 
 function seededPrng(seed: number): () => number {
@@ -810,16 +830,63 @@ export function forgeCompleteGamePackage(
     cameraMotion: gdd.primaryDimension === '3D' ? 'orbit' : 'pan',
   });
 
+  const coverAsset = generateGameCoverAsset(
+    finalBlueprint.seed,
+    prompt,
+    traits.artStyleId,
+    traits,
+    hero,
+    directorPlan.uniqueTitle,
+    finalBlueprint.genreId
+  );
+
+  const matchedFree = matchFreeAssetsForPrompt(prompt, traits);
+  const propArch = matchedFree.find((a) => a.archetype !== 'character')?.archetype ?? 'crystal';
+  const propMesh = generateMesh3DFromPrompt(
+    finalBlueprint.seed,
+    `${prompt} ${propArch}`,
+    propArch,
+    'gh_tripo_sr',
+    false
+  );
+
+  const sfxPack = generateSfxPack(finalBlueprint.seed, traits.skillStyle, traits.movementStyle);
+  const moveCfg = getMovementConfig(traits.movementStyle);
+  const rawFsm = generateStateMachineSpec(finalBlueprint.seed, 'movement', `${directorPlan.uniqueTitle} FSM`);
+  const movementFsm: GeneratedStateMachineSpec = {
+    ...rawFsm,
+    states: rawFsm.states.map((st) => ({
+      ...st,
+      speedMul: Number((st.speedMul * moveCfg.speedMult).toFixed(2)),
+    })),
+  };
+
+  const cartridgeBytes = compileBlueprintToMgc2(finalBlueprint, {
+    movementFsm,
+    dubbingRequired: directorPlan.dubbingRequired,
+    hasFreeAssets: matchedFree.length > 0,
+  });
+  const decodedCartridge = decodeMgc2Cartridge(cartridgeBytes);
+  const cartridgeAsm = disassembleMgc2ToAsm(cartridgeBytes);
+
   return {
     specV2: { ...specV2, title: directorPlan.uniqueTitle, heroName: hero.name, bpm: variedBpm },
     blueprint: finalBlueprint,
     gdd,
     optimization: report,
     hero,
+    coverAsset,
+    propMesh,
+    sfxPack,
     sceneAsset,
     uiAsset,
     bgmTrack,
     cutscene,
+    movementFsm,
     directorPlan,
+    cartridgeBytes,
+    cartridgeAsm,
+    cartridgeCrcHex: decodedCartridge.payloadCrcHex,
   };
 }
+

@@ -1,10 +1,10 @@
-import { SoAWorld } from './ecs';
+import { SoAWorld } from './ecs.ts';
 import type {
   EngineConnectorPlugin,
   QolbuAuditReport,
   QolbuStageResult,
   VisualQualityPresetId,
-} from './types';
+} from './types.ts';
 
 /**
  * QOLBU CORE ENGINE — 9 LARANGAN MUTLAK (Zero-GC, Zero-FC, Zero-ANR, Zero-NPE, Zero-Leak, Zero-OOM, Zero-Lag, Zero-Heat, Strict Naming).

@@ -21,7 +21,12 @@ export type GeneratorModelId =
   | 'tripo-lowpoly'
   | 'wan-motion-2d3d'
   | 'lyria-tracker-synth'
-  | 'gemini-hybrid';
+  | 'gemini-hybrid'
+  | 'openrouter-hybrid'
+  | 'meta-muse-studio'
+  | 'lmstudio-local-ts';
+
+export type AiProviderId = 'auto' | 'offline' | 'gemini' | 'openrouter' | 'meta-ai' | 'lmstudio';
 
 export type HairStyleId =
   | 'spiky'
@@ -1157,10 +1162,36 @@ export interface GeneratedUiScreenAssetSpec {
   hudElements: Array<{ label: string; kind: 'bar' | 'counter' | 'slot' | 'radar'; xPct: number; yPct: number }>;
 }
 
+export interface GeneratedCoverAssetSpec {
+  seed: number;
+  title: string;
+  subtitle: string;
+  genreId: string;
+  styleId: ArtStyleId;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  skyTop: string;
+  skyBottom: string;
+  motif: 'blade' | 'crystal' | 'citadel' | 'starfighter' | 'crown' | 'portal';
+  aspectRatio: '16:9' | '4:3';
+  heroName: string;
+  heroArchetype: GeneratedCharacterSpec['archetype'];
+}
+
+export interface GeneratedSfxPackSpec {
+  seed: number;
+  jump: GeneratedSfxSpec;
+  attack: GeneratedSfxSpec;
+  shard: GeneratedSfxSpec;
+  hurt: GeneratedSfxSpec;
+  gate: GeneratedSfxSpec;
+}
+
 export interface AudiovisualAssetItem {
   id: string;
   mediaKind: 'image' | 'music' | 'video';
-  subKind: 'character' | 'scene' | 'ui' | 'mesh3d' | 'upload2d' | 'bgm' | 'sfx' | 'dubbing' | 'cutscene';
+  subKind: 'character' | 'cover' | 'scene' | 'ui' | 'mesh3d' | 'upload2d' | 'bgm' | 'sfx' | 'dubbing' | 'cutscene';
   title: string;
   prompt: string;
   seed: number;
@@ -1345,6 +1376,14 @@ export interface PublishedGameEntry {
   blueprint: GeneratedGameBlueprintSpec;
   gdd: GeneratedGddPlan;
   directorPlan?: DirectorCreativePlan;
+  coverAsset?: GeneratedCoverAssetSpec;
+  propMesh?: GeneratedMesh3DSpec;
+  sfxPack?: GeneratedSfxPackSpec;
+  sceneAsset?: GeneratedSceneAssetSpec;
+  uiAsset?: GeneratedUiScreenAssetSpec;
+  movementFsm?: GeneratedStateMachineSpec;
+  cartridgeAsm?: string;
+  cartridgeSizeBytes?: number;
 }
 
 export type Top50EngineCategory = '3D AAA/Indie' | '2D/2.5D Mobile' | 'WebGL/HTML5' | 'RPG/VN/Retro' | 'Fighter/Voxel';
@@ -1504,5 +1543,17 @@ export interface FreeAssetEntry {
   rigStandard?: string;
 }
 
+export interface ProviderReadinessItem {
+  id: Exclude<AiProviderId, 'auto'>;
+  label: string;
+  configured: boolean;
+  defaultModel: string;
+  transport: 'local-deterministic' | 'google-genai' | 'openrouter-http' | 'meta-ai-http' | 'lmstudio-ts';
+  note: string;
+}
 
-
+export interface ProviderStatusResponse {
+  ok: boolean;
+  recommendedProvider: AiProviderId;
+  providers: ProviderReadinessItem[];
+}

@@ -82,6 +82,7 @@ export function EditorMusicGenerator({
 
   // SFX state
   const [sfxPreset, setSfxPreset] = useState<'jump' | 'slash' | 'coin' | 'laser' | 'impact' | 'ui_chime'>('slash');
+  const [sfxTargetSlot, setSfxTargetSlot] = useState<'jump' | 'attack' | 'shard' | 'hurt' | 'gate'>('attack');
   const [sfxSpec, setSfxSpec] = useState<GeneratedSfxSpec>(() => generateSfxSpec(88, 'slash'));
   const sfxCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -521,6 +522,45 @@ export function EditorMusicGenerator({
                 className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
               >
                 Apply BGM to Game
+              </button>
+            )}
+            {subMode === 'sfx' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  aria-label="Target SFX Slot"
+                  value={sfxTargetSlot}
+                  onChange={(e) => setSfxTargetSlot(e.target.value as typeof sfxTargetSlot)}
+                  className="touch-btn rounded-xl border border-(--border) bg-(--surface-2) px-2.5 text-xs font-bold text-(--text)"
+                >
+                  <option value="jump">Slot: Jump</option>
+                  <option value="attack">Slot: Attack</option>
+                  <option value="shard">Slot: Shard</option>
+                  <option value="hurt">Slot: Hurt</option>
+                  <option value="gate">Slot: Gate</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.setCustomSfxSpec(sfxTargetSlot, sfxSpec);
+                    soundEngine.playCustomSfx(sfxSpec);
+                    setStatusMsg(`Bound "${sfxSpec.name}" to gameplay ${sfxTargetSlot.toUpperCase()} SFX`);
+                  }}
+                  className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
+                >
+                  Apply SFX to Game
+                </button>
+              </div>
+            )}
+            {subMode === 'dubbing' && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.speakDubbingCue(dubSpec);
+                  setStatusMsg(`Applied & previewed ${dubSpec.speaker} dubbing cue`);
+                }}
+                className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
+              >
+                Speak / Apply Cue
               </button>
             )}
             <button

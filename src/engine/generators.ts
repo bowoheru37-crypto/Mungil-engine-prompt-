@@ -9,26 +9,26 @@
  * 6. Other Assets (Items, Props, Pickups) Generator
  */
 
-import { getStyleSpec } from './artStyles';
-import { parseGamePromptIntentV2 } from './binaryFoundation';
-import { GENRE_TEMPLATES } from './catalogs';
-import { CURATED_GITHUB_PLUGINS } from './githubConnectors';
-import { buildAnatomicalHumanMeshData } from './humanoid3d';
+import { getStyleSpec } from './artStyles.ts';
+import { parseGamePromptIntentV2 } from './binaryFoundation.ts';
+import { GENRE_TEMPLATES } from './catalogs.ts';
+import { CURATED_GITHUB_PLUGINS } from './githubConnectors.ts';
+import { buildAnatomicalHumanMeshData } from './humanoid3d.ts';
 import {
   analyzeRgbaToStyledAsset,
   extrudeImageAnalysisToMesh3D,
   imageAnalysisToCharacterSpec,
   imageAnalysisToSpriteSpec,
-} from './imageToAsset';
+} from './imageToAsset.ts';
 import {
   generateProceduralLevelZeroGc,
   generateProceduralTerrainZeroGc,
   generateProceduralUiLayoutZeroGc,
   measurePipelineBudget,
   uiLayoutToTouchConfig,
-} from './proceduralPipeline';
-import { SPACE3D_CONSTANTS } from './qolbuSpace3d';
-import { DEFAULT_PROMPT_TRAITS, getBehaviorConfig, getMovementConfig, getSkillConfig } from './traitOptions';
+} from './proceduralPipeline.ts';
+import { SPACE3D_CONSTANTS } from './qolbuSpace3d.ts';
+import { DEFAULT_PROMPT_TRAITS, getBehaviorConfig, getMovementConfig, getSkillConfig } from './traitOptions.ts';
 import type {
   AiPlayMode,
   ArtStyleId,
@@ -49,6 +49,7 @@ import type {
   CutsceneKeyframe,
   EnhancedCutsceneConfig,
   GeneratedCharacterSpec,
+  GeneratedCoverAssetSpec,
   GeneratedCutsceneSpec,
   GeneratedDubbingSpec,
   GeneratedGameBlueprintSpec,
@@ -57,6 +58,7 @@ import type {
   GeneratedMesh3DSpec,
   GeneratedPropSpec,
   GeneratedSceneAssetSpec,
+  GeneratedSfxPackSpec,
   GeneratedSfxSpec,
   GeneratedStateMachineSpec,
   GeneratedTargetConfigSpec,
@@ -73,7 +75,7 @@ import type {
   PromptGenerationTraits,
   Vec3Tuple,
   WeatherKind,
-} from './types';
+} from './types.ts';
 
 export {
   analyzeRgbaToStyledAsset,
@@ -1579,5 +1581,85 @@ export function generateCompleteGameBlueprint(
     bgmTrack,
   };
 }
+
+/**
+ * Generates a cohesive bespoke Game Cover key-art spec for Title Screen, Library Cards & Loading Screen.
+ */
+export function generateGameCoverAsset(
+  seed: number,
+  prompt: string,
+  styleId: ArtStyleId = 'anime',
+  traits?: Partial<PromptGenerationTraits>,
+  hero?: GeneratedCharacterSpec,
+  titleOverride?: string,
+  genreId = 'platformer'
+): GeneratedCoverAssetSpec {
+  const combinedSeed = (seed ^ hashPrompt(`cover:${prompt}:${styleId}:${genreId}`)) >>> 0;
+  const rnd = createPrng(combinedSeed);
+  const spec = getStyleSpec(styleId);
+  const low = prompt.toLowerCase();
+
+  const motifs: GeneratedCoverAssetSpec['motif'][] = ['blade', 'crystal', 'citadel', 'starfighter', 'crown', 'portal'];
+  let motif = motifs[Math.floor(rnd() * motifs.length)];
+  if (/space|ship|shooter|cyber|laser|star/.test(low) || genreId === 'bullet_hell') motif = 'starfighter';
+  else if (/castle|tower|citadel|menara|ruin/.test(low)) motif = 'citadel';
+  else if (/crystal|shard|light|cahaya|magic/.test(low)) motif = 'crystal';
+  else if (/king|queen|crown|royal/.test(low)) motif = 'crown';
+  else if (/portal|rift|dimension|gate/.test(low)) motif = 'portal';
+  else if (/sword|blade|knight|ninja|slash/.test(low)) motif = 'blade';
+
+  const cleanTitle = (titleOverride || prompt.trim() || 'Mungil Guardian').slice(0, 40);
+  const heroName = hero?.name ?? 'Bowo Prime';
+  const heroArchetype = hero?.archetype ?? 'Guardian';
+  const skillLabel = (traits?.skillStyle ?? 'light_slash').replace(/_/g, ' ').toUpperCase();
+
+  return {
+    seed: combinedSeed,
+    title: cleanTitle,
+    subtitle: `${heroName} · ${genreId.toUpperCase()} · ${skillLabel}`,
+    genreId,
+    styleId,
+    primaryColor: hero?.primaryColor ?? spec.palette[2],
+    secondaryColor: hero?.secondaryColor ?? spec.palette[3],
+    accentColor: hero?.accentColor ?? spec.palette[6],
+    skyTop: spec.palette[0],
+    skyBottom: spec.palette[8],
+    motif,
+    aspectRatio: '16:9',
+    heroName,
+    heroArchetype,
+  };
+}
+
+/**
+ * Generates a coherent 5-channel gameplay SFX pack aligned with hero skill & movement traits.
+ */
+export function generateSfxPack(
+  seed: number,
+  skillStyle: PromptGenerationTraits['skillStyle'] = 'light_slash',
+  movementStyle: PromptGenerationTraits['movementStyle'] = 'agile_dash'
+): GeneratedSfxPackSpec {
+  const jumpFreqBase = movementStyle === 'heavy_march' ? 210 : movementStyle === 'hover_glide' ? 390 : 320;
+  const attackPreset =
+    skillStyle === 'arcane_orb' || skillStyle === 'sonic_wave'
+      ? 'laser'
+      : skillStyle === 'meteor_slam'
+        ? 'impact'
+        : 'slash';
+  return {
+    seed,
+    jump: {
+      ...generateSfxSpec(seed + 1, 'jump'),
+      freqStart: jumpFreqBase,
+      freqEnd: Math.round(jumpFreqBase * 1.9),
+      name: `Jump (${movementStyle})`,
+    },
+    attack: generateSfxSpec(seed + 7, attackPreset),
+    shard: generateSfxSpec(seed + 13, 'coin'),
+    hurt: generateSfxSpec(seed + 19, 'impact'),
+    gate: generateSfxSpec(seed + 23, 'ui_chime'),
+  };
+}
+
 
 

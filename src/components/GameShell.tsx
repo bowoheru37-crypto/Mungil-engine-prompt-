@@ -33,6 +33,15 @@ import { createAiCompanionState, stepAi15Hz } from '../engine/aiMcpAgent';
 import { ENGINE_ECOSYSTEM_PROFILES } from '../engine/githubConnectors';
 import { exportSceneForEngineFamily } from '../engine/githubSyncService';
 import { LANGUAGE_NAMES, t } from '../engine/i18n';
+import {
+  beginFadeInTransition,
+  beginLevelTransition,
+  createLevelTransitionState,
+  createLevelTransitionStepResult,
+  resetLevelTransition,
+  stepLevelTransition,
+  type LevelTransitionPhase,
+} from '../engine/levelTransition';
 import { renderMode7Horizon, renderRaycastCorridor } from '../engine/pseudo3d';
 import { fastClampDt, isValidMove } from '../engine/qolbuCore';
 import { QolbuSpace3D } from '../engine/qolbuSpace3d';
@@ -53,6 +62,9 @@ import type {
   GeneratedCharacterSpec,
   GeneratedGddPlan,
   GeneratedMesh3DSpec,
+  GeneratedSceneAssetSpec,
+  GeneratedStateMachineSpec,
+  GeneratedUiScreenAssetSpec,
   HairStyleId,
   HudSnapshot,
   HybridRender5Mode,
@@ -128,6 +140,9 @@ interface GameShellProps {
   onNewPrompt?: () => void;
   customCharacter?: GeneratedCharacterSpec | null;
   customPropMesh?: GeneratedMesh3DSpec | null;
+  sceneAsset?: GeneratedSceneAssetSpec | null;
+  uiAsset?: GeneratedUiScreenAssetSpec | null;
+  movementFsm?: GeneratedStateMachineSpec | null;
   activeVfxShader?: FantasyVfxShaderSpec | null;
   activeGdd?: GeneratedGddPlan | null;
   onPublishToPublic?: () => void;
@@ -196,6 +211,9 @@ export function GameShell({
   onNewPrompt,
   customCharacter,
   customPropMesh,
+  sceneAsset,
+  uiAsset,
+  movementFsm,
   activeVfxShader,
   activeGdd,
   onPublishToPublic,
@@ -226,6 +244,10 @@ export function GameShell({
   const hpGhostPctRef = useRef(100);
   const energyBarRef = useRef<HTMLDivElement | null>(null);
   const bossBarRef = useRef<HTMLDivElement | null>(null);
+  const transitionOverlayRef = useRef<HTMLDivElement | null>(null);
+  const levelTransitionRef = useRef(createLevelTransitionState());
+  const transitionStepOutRef = useRef(createLevelTransitionStepResult());
+  const committedWorldLevelRef = useRef<1 | 2 | 3>(worldRefExternal.current?.level ?? activeLevel);
 
   const particlePoolRef = useRef<ParticlePool>(new ParticlePool());
   const aiCompanionRef = useRef<AiCompanionState>(createAiCompanionState());
@@ -266,6 +288,8 @@ export function GameShell({
     touchConfig,
     reduceShake,
     customCharacter,
+    sceneAsset,
+    movementFsm,
     eventRules,
   });
   configRef.current = {
@@ -294,6 +318,8 @@ export function GameShell({
     touchConfig,
     reduceShake,
     customCharacter,
+    sceneAsset,
+    movementFsm,
     eventRules,
   };
 
@@ -340,6 +366,17 @@ export function GameShell({
     }
   }, []);
 
+  const syncTransitionOverlayDom = useCallback(
+    (opacity: number, phase: LevelTransitionPhase, targetLevel: 1 | 2 | 3) => {
+      const el = transitionOverlayRef.current;
+      if (!el) return;
+      el.style.opacity = opacity <= 0.001 ? '0' : opacity >= 0.999 ? '1' : opacity.toFixed(3);
+      el.dataset.phase = phase;
+      el.dataset.targetLevel = String(targetLevel);
+    },
+    []
+  );
+
   const initOrResetLevel = useCallback(
     (level: 1 | 2 | 3, preserveCarry = false) => {
       assetManager.setBudgetBytes(configRef.current.deviceProfile.activeTier === 'eco' ? 2_048_000 : 4_096_000);
@@ -359,6 +396,7 @@ export function GameShell({
       const genreId = configRef.current.activeGenreId ?? prev?.genreId ?? 'platformer';
       const nextWorld = createLevelWorld(level, carry, genreId);
       worldRefExternal.current = nextWorld;
+      committedWorldLevelRef.current = level;
       hpGhostPctRef.current = 100;
       particlePoolRef.current.clear();
       callbacksRef.current.setActiveLevel(level);
@@ -378,26 +416,73 @@ export function GameShell({
   // Ensure initial world exists
   if (!worldRefExternal.current) {
     worldRefExternal.current = createLevelWorld(activeLevel, undefined, activeGenreId);
+    committedWorldLevelRef.current = activeLevel;
   }
 
   const startGame = useCallback(() => {
     soundEngine.playSfx('ui_click');
     setSettingsOpen(false);
+    const prevLevel = worldRefExternal.current?.level ?? committedWorldLevelRef.current;
     initOrResetLevel(activeLevel, false);
+    if (prevLevel !== activeLevel) {
+      beginFadeInTransition(levelTransitionRef.current, prevLevel, activeLevel);
+      syncTransitionOverlayDom(1, 'fading_in', activeLevel);
+    } else {
+      resetLevelTransition(levelTransitionRef.current);
+      syncTransitionOverlayDom(0, 'idle', activeLevel);
+    }
     setShellState('playing');
     focusGameCanvasAndFlushInput();
     soundEngine.setMuted(muted);
     soundEngine.startTracker(activeLevel);
-  }, [activeLevel, focusGameCanvasAndFlushInput, initOrResetLevel, muted, setShellState]);
+  }, [activeLevel, focusGameCanvasAndFlushInput, initOrResetLevel, muted, setShellState, syncTransitionOverlayDom, worldRefExternal]);
 
   const restartCurrentLevel = useCallback(() => {
     soundEngine.playSfx('ui_click');
     setSettingsOpen(false);
+    resetLevelTransition(levelTransitionRef.current);
+    syncTransitionOverlayDom(0, 'idle', activeLevel);
     initOrResetLevel(activeLevel, false);
     setShellState('playing');
     focusGameCanvasAndFlushInput();
     soundEngine.startTracker(activeLevel);
-  }, [activeLevel, focusGameCanvasAndFlushInput, initOrResetLevel, setShellState]);
+  }, [activeLevel, focusGameCanvasAndFlushInput, initOrResetLevel, setShellState, syncTransitionOverlayDom]);
+
+  // Keep transition state & overlay synchronized with shellState, pause/settings interruptions, and external level switches
+  useEffect(() => {
+    const trans = levelTransitionRef.current;
+    if (shellState !== 'playing' && shellState !== 'paused') {
+      resetLevelTransition(trans);
+      syncTransitionOverlayDom(0, 'idle', activeLevel);
+      return;
+    }
+    if (shellState === 'paused' || settingsOpen) {
+      if (trans.phase !== 'idle') {
+        if (!trans.swapCommitted) {
+          initOrResetLevel(trans.targetLevel, trans.preserveCarry);
+          callbacksRef.current.onAutoSaveLocal?.();
+          callbacksRef.current.onAutoSaveWorld?.();
+        }
+        resetLevelTransition(trans);
+        syncTransitionOverlayDom(0, 'idle', committedWorldLevelRef.current);
+      }
+      return;
+    }
+
+    const w = worldRefExternal.current;
+    if (shellState === 'playing' && w) {
+      if (w.level !== committedWorldLevelRef.current && trans.phase === 'idle') {
+        const prevLvl = committedWorldLevelRef.current;
+        committedWorldLevelRef.current = w.level;
+        beginFadeInTransition(trans, prevLvl, w.level);
+        syncTransitionOverlayDom(1, 'fading_in', w.level);
+      } else if (activeLevel !== w.level && trans.phase === 'idle') {
+        if (beginLevelTransition(trans, w.level, activeLevel, false)) {
+          syncTransitionOverlayDom(0, 'fading_out', activeLevel);
+        }
+      }
+    }
+  }, [activeLevel, initOrResetLevel, settingsOpen, shellState, syncTransitionOverlayDom, worldRefExternal]);
 
   const handleDrinkPotion = useCallback(() => {
     const w = worldRefExternal.current;
@@ -602,10 +687,33 @@ export function GameShell({
       if (!ctx) return;
 
       const style = getStyleSpec(cfg.styleId, cfg.customPalettes);
-      const world = worldRefExternal.current;
+      let world = worldRefExternal.current;
       const fixedStep = cfg.deviceProfile.fixedStepSec;
 
+      // Advance fade-to-black screen transition outside render-throttling skips so Eco 30fps stays smooth
+      let blocksSimForTransition = false;
       if (isActivePlay && world) {
+        const transState = levelTransitionRef.current;
+        if (transState.phase !== 'idle') {
+          const transStep = stepLevelTransition(transState, frameMs / 1000, transitionStepOutRef.current);
+          blocksSimForTransition = transStep.blocksSimulation;
+          syncTransitionOverlayDom(transStep.opacity, transStep.phase, transStep.targetLevel);
+          if (transStep.shouldCommitLevelSwap) {
+            initOrResetLevel(transStep.targetLevel, transStep.preserveCarry);
+            world = worldRefExternal.current;
+            callbacksRef.current.onAutoSaveLocal?.();
+            callbacksRef.current.onAutoSaveWorld?.();
+            soundEngine.startTracker(transStep.targetLevel);
+            keysRef.current = {};
+            pendingActionsRef.current = { jump: false, jumpHeld: false, attack: false, dash: false, burst: false };
+            joyVecRef.current = { x: 0, y: 0, active: false };
+            accumulator = 0;
+            lastRenderTime = 0;
+          }
+        }
+      }
+
+      if (isActivePlay && world && !blocksSimForTransition) {
         const dt = fastClampDt(frameMs / 1000);
         accumulator += dt;
         let steps = 0;
@@ -659,6 +767,7 @@ export function GameShell({
             gravityMul: cfg.gravityMul,
             ecoAi15Hz: cfg.deviceProfile.activeTier === 'eco',
             eventRules: cfg.eventRules,
+            movementFsm: cfg.movementFsm,
             movementStyle: cfg.movementStyle,
             skillStyle: cfg.skillStyle,
             behaviorStyle: cfg.behaviorStyle,
@@ -703,13 +812,15 @@ export function GameShell({
                 );
               }
             } else if (ev.type === 'level_clear') {
-              const nextLvl = (world.level + 1) as 1 | 2 | 3;
-              soundEngine.playSfx('gate');
-              callbacksRef.current.onRecordAnalytics({ killsDelta: 0, parriesDelta: 0, clearedDelta: 1, fps: Math.round(1000 / emaFrameMs) });
-              callbacksRef.current.onAutoSaveLocal?.();
-              initOrResetLevel(nextLvl, true);
-              callbacksRef.current.onAutoSaveWorld?.();
-              soundEngine.startTracker(nextLvl);
+              const nextLvl = Math.min(3, world.level + 1) as 1 | 2 | 3;
+              if (beginLevelTransition(levelTransitionRef.current, world.level, nextLvl, true)) {
+                soundEngine.playSfx('gate');
+                soundEngine.playSfx('level_clear');
+                callbacksRef.current.onRecordAnalytics({ killsDelta: 0, parriesDelta: 0, clearedDelta: 1, fps: Math.round(1000 / emaFrameMs) });
+                pendingActionsRef.current = { jump: false, jumpHeld: false, attack: false, dash: false, burst: false };
+                accumulator = 0;
+                syncTransitionOverlayDom(0, 'fading_out', nextLvl);
+              }
               break;
             } else if (ev.type === 'victory') {
               soundEngine.stopTracker();
@@ -724,6 +835,10 @@ export function GameShell({
               callbacksRef.current.onAutoSaveLocal?.();
               callbacksRef.current.setShellState('gameover');
             }
+          }
+
+          if (levelTransitionRef.current.phase !== 'idle') {
+            break;
           }
 
           accumulator -= fixedStep;
@@ -784,6 +899,7 @@ export function GameShell({
           powerSaveActive,
           timeFallback: titleIdleTime,
           customCharacter: cfg.customCharacter,
+          sceneAsset: cfg.sceneAsset,
           aiCompanion: aiCompanionRef.current,
           aiMode: cfg.aiMode,
           perspectiveConnector: cfg.perspectiveConnector,
@@ -821,8 +937,11 @@ export function GameShell({
     };
 
     rafId = window.requestAnimationFrame(frame);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [initOrResetLevel, worldRefExternal]);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      resetLevelTransition(levelTransitionRef.current);
+    };
+  }, [initOrResetLevel, syncTransitionOverlayDom, worldRefExternal]);
 
   const handleJoystickPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -905,6 +1024,16 @@ export function GameShell({
           />
         </div>
       )}
+
+      {/* LEVEL TRANSITION CURTAIN (Fade-to-Black between levels, masks Canvas/WebGL/Atlas loading jitters) */}
+      <div
+        ref={transitionOverlayRef}
+        data-testid="level-transition-overlay"
+        data-phase="idle"
+        data-target-level={activeLevel}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-[25] bg-black opacity-0 will-change-[opacity]"
+      />
 
       {/* TITLE SCREEN OVERLAY */}
       {shellState === 'title' && (
@@ -1106,7 +1235,10 @@ export function GameShell({
         <>
           {/* Top-Left Compact HUD Cluster (includes mobile objective line cleanly stacked below so it never overlaps) */}
           <div className="pointer-events-none absolute top-2.5 left-2.5 z-20 flex max-w-[172px] flex-col gap-1.5 sm:top-4 sm:left-4 sm:max-w-xs">
-            <div className="rounded-xl border border-white/15 bg-slate-950/85 px-2.5 py-1.5 text-white shadow-md sm:px-3 sm:py-2">
+            <div
+              className="rounded-xl border border-white/15 bg-slate-950/85 px-2.5 py-1.5 text-white shadow-md sm:px-3 sm:py-2"
+              style={uiAsset?.accentColor ? { borderColor: uiAsset.accentColor } : undefined}
+            >
               <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-bold sm:gap-3 sm:text-xs">
                 <span>
                   {tr.levelLabel} {hud.level}/3
@@ -1641,6 +1773,28 @@ export function GameShell({
                     ))}
                   </div>
                 )}
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([1, 2, 3] as const).map((lvl) => (
+                    <button
+                      key={lvl}
+                      type="button"
+                      data-testid={`settings-level-${lvl}`}
+                      onClick={() => {
+                        soundEngine.playSfx('ui_toggle');
+                        if (lvl !== activeLevel) {
+                          setActiveLevel(lvl);
+                        }
+                        setSettingsOpen(false);
+                        focusGameCanvasAndFlushInput();
+                      }}
+                      className={`rounded-lg border px-2 py-1.5 text-[11px] font-bold ${
+                        activeLevel === lvl ? 'border-purple-400 bg-purple-500 text-white' : 'border-white/15 bg-slate-800 text-slate-200'
+                      }`}
+                    >
+                      {tr.levelLabel} {lvl}
+                    </button>
+                  ))}
+                </div>
                 {setPhysicsDebug && (
                   <button
                     type="button"
@@ -2006,6 +2160,7 @@ function renderGameScene(
     powerSaveActive: boolean;
     timeFallback: number;
     customCharacter?: GeneratedCharacterSpec | null;
+    sceneAsset?: GeneratedSceneAssetSpec | null;
     aiCompanion?: AiCompanionState;
     aiMode?: AiPlayMode;
     perspectiveConnector?: PerspectiveConnectorId;
@@ -2088,19 +2243,48 @@ function renderGameScene(
     ctx.fill();
     drawCalls += 1;
 
-    // 2.5D Parallax Distant Hills + Mode-7 Perspective Horizon
+    // 2.5D Parallax Distant Hills + Bespoke Scene Layers
     const parallaxFactor = opts.renderMode === '2.5D' || opts.renderMode === '3D Ringan' ? 0.35 : 0.2;
-    ctx.fillStyle = world.level === 3 ? 'rgba(88,28,135,0.28)' : 'rgba(15,23,42,0.18)';
-    ctx.beginPath();
-    ctx.moveTo(0, def.groundY);
-    for (let hx = -120; hx <= viewW + 180; hx += 120) {
-      const peak = 230 + Math.sin((hx + camX * parallaxFactor) * 0.015) * 44;
-      ctx.lineTo(hx - ((camX * parallaxFactor) % 120), peak);
+    if (opts.sceneAsset?.layers?.length) {
+      const layerCount = Math.min(2, opts.sceneAsset.layers.length);
+      for (let li = 0; li < layerCount; li++) {
+        const layer = opts.sceneAsset.layers[li];
+        const heights = layer.ridgeHeights;
+        if (heights.length < 2) continue;
+        ctx.fillStyle =
+          li === 0
+            ? world.level === 3
+              ? 'rgba(88,28,135,0.28)'
+              : 'rgba(15,23,42,0.2)'
+            : opts.sceneAsset.palette[2] || 'rgba(30,41,59,0.34)';
+        ctx.globalAlpha = li === 0 ? 0.6 : 0.35;
+        ctx.beginPath();
+        ctx.moveTo(0, def.groundY);
+        const span = viewW + 160;
+        const stepW = span / (heights.length - 1);
+        const shift = (camX * parallaxFactor * (li + 1) * 0.5) % stepW;
+        for (let hi = 0; hi < heights.length; hi++) {
+          ctx.lineTo(hi * stepW - shift, def.groundY - heights[hi] * (1.2 - li * 0.25));
+        }
+        ctx.lineTo(span, def.groundY);
+        ctx.closePath();
+        ctx.fill();
+        drawCalls += 1;
+      }
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.fillStyle = world.level === 3 ? 'rgba(88,28,135,0.28)' : 'rgba(15,23,42,0.18)';
+      ctx.beginPath();
+      ctx.moveTo(0, def.groundY);
+      for (let hx = -120; hx <= viewW + 180; hx += 120) {
+        const peak = 230 + Math.sin((hx + camX * parallaxFactor) * 0.015) * 44;
+        ctx.lineTo(hx - ((camX * parallaxFactor) % 120), peak);
+      }
+      ctx.lineTo(viewW + 180, def.groundY);
+      ctx.closePath();
+      ctx.fill();
+      drawCalls += 1;
     }
-    ctx.lineTo(viewW + 180, def.groundY);
-    ctx.closePath();
-    ctx.fill();
-    drawCalls += 1;
 
     if (opts.renderMode === '2.5D' || opts.renderMode === '3D Ringan' || opts.hybridMode === 'mode7_voxel') {
       drawCalls += renderMode7Horizon(ctx, viewW, def.groundY - 26, def.groundY, camX, style, world.level);

@@ -5,7 +5,7 @@ import type {
   EngineLayerSpec,
   FrameBudgetMetrics,
   HardenedRuleCheck,
-} from './types';
+} from './types.ts';
 
 export const MAX_HERO_BONES = 15;
 export const MAX_NPC_BONES = 8;

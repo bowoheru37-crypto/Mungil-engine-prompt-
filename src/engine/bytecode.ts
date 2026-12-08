@@ -1,5 +1,5 @@
-import { createXorshift32, fnv1a32Hex, rleDecodeInto, rleEncodeInto } from './binaryFoundation';
-import type { LanguageCode, PhysicsMode, RenderMode } from './types';
+import { createXorshift32, fnv1a32Hex, rleDecodeInto, rleEncodeInto } from './binaryFoundation.ts';
+import type { LanguageCode, PhysicsMode, RenderMode } from './types.ts';
 
 export const OPCODES: Record<string, number> = {
   SAY: 1,

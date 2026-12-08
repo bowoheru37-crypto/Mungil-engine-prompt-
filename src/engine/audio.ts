@@ -7,7 +7,13 @@
  * - 30% BGM ducking during SFX impact & clean suspend/resume
  */
 
-import type { AudioSettingsConfig, GeneratedSfxSpec, GeneratedTrackSpec } from './types';
+import type {
+  AudioSettingsConfig,
+  GeneratedDubbingSpec,
+  GeneratedSfxPackSpec,
+  GeneratedSfxSpec,
+  GeneratedTrackSpec,
+} from './types';
 
 export type SfxKind =
   | 'footstep'
@@ -98,6 +104,7 @@ class SoundEngine {
   private uploadedBgmSource: AudioBufferSourceNode | null = null;
   private uploadedBgmTitle = '';
   private uploadedSfxBuffers = new Map<SfxKind, AudioBuffer>();
+  private customSfxSpecs = new Map<SfxKind, GeneratedSfxSpec>();
   private uploadedDubBuffer: AudioBuffer | null = null;
   private duckUntil = 0;
   private lastUiClickAt = 0;
@@ -257,6 +264,25 @@ class SoundEngine {
     else this.uploadedSfxBuffers.delete(kind);
   }
 
+  setCustomSfxSpec(kind: SfxKind, spec: GeneratedSfxSpec | null): void {
+    if (spec) this.customSfxSpecs.set(kind, spec);
+    else this.customSfxSpecs.delete(kind);
+  }
+
+  applySfxPack(pack: GeneratedSfxPackSpec | null): void {
+    this.customSfxSpecs.clear();
+    if (!pack) return;
+    this.customSfxSpecs.set('jump', pack.jump);
+    this.customSfxSpecs.set('attack', pack.attack);
+    this.customSfxSpecs.set('shard', pack.shard);
+    this.customSfxSpecs.set('hurt', pack.hurt);
+    this.customSfxSpecs.set('gate', pack.gate);
+  }
+
+  clearCustomSfxSpecs(): void {
+    this.customSfxSpecs.clear();
+  }
+
   setUploadedDubBuffer(buf: AudioBuffer | null): void {
     this.uploadedDubBuffer = buf;
   }
@@ -275,11 +301,41 @@ class SoundEngine {
     return true;
   }
 
+  speakDubbingCue(spec: GeneratedDubbingSpec): boolean {
+    if (this.muted || !spec.text.trim()) return false;
+    if (this.playUploadedDubbing()) return true;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const utt = new SpeechSynthesisUtterance(spec.text.slice(0, 140));
+        utt.lang = spec.lang === 'id' ? 'id-ID' : spec.lang === 'ja' ? 'ja-JP' : 'en-US';
+        utt.rate = Math.max(0.75, Math.min(1.4, spec.rate || 1.0));
+        utt.pitch = Math.max(0.65, Math.min(1.5, (spec.pitchHz || 190) / 180));
+        utt.volume = Math.max(0.15, Math.min(0.9, this.sfxVolume));
+        window.speechSynthesis.speak(utt);
+        return true;
+      } catch {
+        // fallback below
+      }
+    }
+    this.playCustomSfx({
+      seed: spec.seed,
+      name: `${spec.speaker} Dub`,
+      wave: 'triangle',
+      freqStart: Math.max(120, Math.min(480, spec.pitchHz)),
+      freqEnd: Math.max(160, Math.min(620, Math.round(spec.pitchHz * 1.25))),
+      durationSec: 0.16,
+      volume: 0.11,
+    });
+    return true;
+  }
+
   clearUploadedAudio(): void {
     this.stopUploadedBgm();
     this.uploadedBgmBuffer = null;
     this.uploadedBgmTitle = '';
     this.uploadedSfxBuffers.clear();
+    this.customSfxSpecs.clear();
     this.uploadedDubBuffer = null;
   }
 
@@ -479,6 +535,12 @@ class SoundEngine {
       src.connect(g);
       g.connect(this.sfxBus ?? this.masterBus ?? ctx.destination);
       src.start(ctx.currentTime);
+      return;
+    }
+
+    const customSpec = this.customSfxSpecs.get(kind);
+    if (customSpec) {
+      this.playCustomSfx(customSpec);
       return;
     }
 

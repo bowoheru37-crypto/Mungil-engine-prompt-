@@ -6,9 +6,9 @@
  * - 3D heightfield + greedy quad-merged extrusion obeying 60K pipeline cap & Itel A70 <=800/<=200 tri limits
  */
 
-import { getStyleSpec } from './artStyles';
-import { hashPromptSeed } from './proceduralPipeline';
-import { SPACE3D_CONSTANTS } from './qolbuSpace3d';
+import { getStyleSpec } from './artStyles.ts';
+import { hashPromptSeed } from './proceduralPipeline.ts';
+import { SPACE3D_CONSTANTS } from './qolbuSpace3d.ts';
 import type {
   ArtStyleId,
   GeneratedCharacterSpec,
@@ -17,7 +17,7 @@ import type {
   ImageUploadAnalysisSpec,
   Mesh3DTriangle,
   Vec3Tuple,
-} from './types';
+} from './types.ts';
 
 const SAMPLE_RGBA_SCRATCH = new Float32Array(32 * 32 * 4);
 const SOLID_MASK_SCRATCH = new Uint8Array(32 * 32);

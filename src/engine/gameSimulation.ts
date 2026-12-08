@@ -1,11 +1,11 @@
-import { GENRE_TEMPLATES } from './catalogs';
+import { GENRE_TEMPLATES } from './catalogs.ts';
 import {
   createBoneSpringState,
   evaluateCharacterFsm,
   stepBonePoseSpring,
   validateMoveBounds,
-} from './engineCore';
-import { getBehaviorConfig, getMovementConfig, getSkillConfig } from './traitOptions';
+} from './engineCore.ts';
+import { getBehaviorConfig, getMovementConfig, getSkillConfig } from './traitOptions.ts';
 import type {
   BehaviorStyleId,
   BoneSpringState,
@@ -13,6 +13,7 @@ import type {
   EnemyArchetype,
   EventSheetRule,
   GameDialogEntry,
+  GeneratedStateMachineSpec,
   GenreSimulationKind,
   HudSnapshot,
   LevelDefinition,
@@ -23,7 +24,7 @@ import type {
   SavedWorldProgress,
   SkillStyleId,
   WeatherKind,
-} from './types';
+} from './types.ts';
 
 export function resolveGenreSimKind(genreId?: string): GenreSimulationKind {
   if (!genreId) return 'platformer';
@@ -299,6 +300,7 @@ export interface SimConfig {
   movementStyle?: MovementStyleId;
   skillStyle?: SkillStyleId;
   behaviorStyle?: BehaviorStyleId;
+  movementFsm?: GeneratedStateMachineSpec | null;
 }
 
 export interface SimEventOut {
@@ -943,8 +945,12 @@ export function stepGameWorld(
     p.jumpBufferTimer = Math.max(0, p.jumpBufferTimer - dt);
   }
 
-  // Movement & Gravity per Genre Simulation Kind + MovementStyle
-  const maxMoveSpeed = 215 * config.speedMul * moveTrait.speedMult;
+  // Movement & Gravity per Genre Simulation Kind + MovementStyle + MovementFSM
+  const activeFsmState = config.movementFsm?.states.find(
+    (s) => (s.id === world.playerPose || s.animation === world.playerPose) && s.speedMul > 0
+  );
+  const fsmSpeedFactor = activeFsmState ? Math.max(0.7, Math.min(1.75, activeFsmState.speedMul)) : 1;
+  const maxMoveSpeed = 215 * config.speedMul * moveTrait.speedMult * fsmSpeedFactor;
   const gravity =
     isFree2D || sim === 'runner' || sim === 'rhythm'
       ? 0

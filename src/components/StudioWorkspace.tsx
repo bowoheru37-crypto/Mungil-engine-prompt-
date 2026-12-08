@@ -15,9 +15,13 @@ import type {
   EventSheetRule,
   FantasyVfxShaderSpec,
   GeneratedCharacterSpec,
+  GeneratedCoverAssetSpec,
   GeneratedGddPlan,
   GeneratedMesh3DSpec,
+  GeneratedSceneAssetSpec,
+  GeneratedStateMachineSpec,
   GeneratedTrackSpec,
+  GeneratedUiScreenAssetSpec,
   GenreTemplate,
   LanguageCode,
   PhysicsMode,
@@ -85,6 +89,13 @@ interface StudioWorkspaceProps {
   isOnline: boolean;
   customCharacter: GeneratedCharacterSpec | null;
   setCustomCharacter: (c: GeneratedCharacterSpec | null) => void;
+  customCover?: GeneratedCoverAssetSpec | null;
+  onApplyCover?: (c: GeneratedCoverAssetSpec | null) => void;
+  onApplySceneAsset?: (s: GeneratedSceneAssetSpec | null) => void;
+  onApplyUiAsset?: (u: GeneratedUiScreenAssetSpec | null) => void;
+  onApplyMovementFsm?: (fsm: GeneratedStateMachineSpec | null) => void;
+  cartridgeMgc2?: { bytes: Uint8Array; asm: string; crcHex: string } | null;
+  onApplyCartridgeAsm?: (asmSource: string) => { ok: boolean; bytesLen?: number; crcHex?: string; error?: string };
   activeBgmTrack: GeneratedTrackSpec | null;
   onApplyBgmTrack: (track: GeneratedTrackSpec) => void;
   audiovisualLibrary: AudiovisualAssetItem[];
@@ -152,6 +163,8 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
       onApplyCharacter={(char) => props.setCustomCharacter(char)}
       onApplyBgmTrack={props.onApplyBgmTrack}
       activeGdd={props.activeGdd}
+      cartridgeMgc2={props.cartridgeMgc2}
+      onApplyCartridgeAsm={props.onApplyCartridgeAsm}
       onPublishToPublic={props.onPublishToPublic}
     />
   );
@@ -275,6 +288,10 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
                 styleOverrides={props.styleOverrides}
                 customCharacter={props.customCharacter}
                 onApplyCharacter={props.setCustomCharacter}
+                customCover={props.customCover}
+                onApplyCover={props.onApplyCover}
+                onApplySceneAsset={props.onApplySceneAsset}
+                onApplyUiAsset={props.onApplyUiAsset}
                 onApplyPropMesh={props.onApplyPropMesh}
                 cameraPreset={props.cameraPreset}
                 onSaveAsset={props.onSaveLibraryAsset}
@@ -304,6 +321,7 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
                 customCharacter={props.customCharacter}
                 activeVfxShader={props.activeVfxShader}
                 onSelectVfxShader={props.onSelectVfxShader}
+                onApplyMovementFsm={(fsm) => props.onApplyMovementFsm?.(fsm)}
                 onSaveAsset={props.onSaveLibraryAsset}
               />
             )}

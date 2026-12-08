@@ -9,8 +9,8 @@ import {
   drawUploadedPixelCrest,
   drawWeaponGeometry,
   resolveCharacterMetrics,
-} from './characterParts';
-import { drawCharacter3DStack } from './pseudo3d';
+} from './characterParts.ts';
+import { drawCharacter3DStack } from './pseudo3d.ts';
 import type {
   ArtStyleId,
   ArtStyleSpec,
@@ -18,11 +18,12 @@ import type {
   CharacterAnimState,
   EnemyArchetype,
   GeneratedCharacterSpec,
+  GeneratedCoverAssetSpec,
   HairStyleId,
   SkillStyleId,
   StyleOverrides,
   ValidatorCheck,
-} from './types';
+} from './types.ts';
 
 export const ART_STYLES: ArtStyleSpec[] = [
   {
@@ -978,3 +979,153 @@ export function run25ValidatorChecks(params: {
     { id: 25, name: 'Offline PWA Cache', passed: true, detail: 'Service worker + local save operational.' },
   ];
 }
+
+/**
+ * Shared procedural Game Cover key-art renderer used by Cover Generator,
+ * Landing Library cards, and Loading Screen without duplicating canvas code.
+ */
+export function renderGameCoverToCanvas(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  cover: GeneratedCoverAssetSpec,
+  style: ArtStyleSpec,
+  hero?: GeneratedCharacterSpec | null,
+  overrides?: StyleOverrides
+): void {
+  // 1. Atmospheric sky gradient
+  const sky = ctx.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0, cover.skyTop || style.palette[0]);
+  sky.addColorStop(0.68, cover.primaryColor || style.palette[2]);
+  sky.addColorStop(1, cover.skyBottom || style.palette[8]);
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, w, h);
+
+  // 2. Stylized sun / moon / portal disc in upper negative space
+  const orbX = w * 0.72;
+  const orbY = h * 0.34;
+  const orbR = Math.min(w, h) * 0.22;
+  ctx.fillStyle = cover.accentColor || style.palette[6];
+  ctx.globalAlpha = 0.24;
+  ctx.beginPath();
+  ctx.arc(orbX, orbY, orbR * 1.35, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 0.85;
+  ctx.beginPath();
+  ctx.arc(orbX, orbY, orbR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // 3. Silhouette motif centerpiece
+  ctx.save();
+  ctx.translate(orbX, orbY);
+  ctx.fillStyle = cover.skyBottom || '#0f172a';
+  if (cover.motif === 'citadel' || cover.motif === 'crown') {
+    ctx.fillRect(-orbR * 0.55, -orbR * 0.2, orbR * 0.3, orbR * 0.9);
+    ctx.fillRect(-orbR * 0.16, -orbR * 0.6, orbR * 0.32, orbR * 1.3);
+    ctx.fillRect(orbR * 0.24, -orbR * 0.3, orbR * 0.3, orbR * 1.0);
+  } else if (cover.motif === 'crystal' || cover.motif === 'portal') {
+    ctx.beginPath();
+    ctx.moveTo(0, -orbR * 0.85);
+    ctx.lineTo(orbR * 0.5, 0);
+    ctx.lineTo(0, orbR * 0.85);
+    ctx.lineTo(-orbR * 0.5, 0);
+    ctx.closePath();
+    ctx.fill();
+  } else if (cover.motif === 'starfighter') {
+    ctx.beginPath();
+    ctx.moveTo(orbR * 0.8, 0);
+    ctx.lineTo(-orbR * 0.55, -orbR * 0.45);
+    ctx.lineTo(-orbR * 0.25, 0);
+    ctx.lineTo(-orbR * 0.55, orbR * 0.45);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    // Blade slash arc
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = Math.max(3, orbR * 0.14);
+    ctx.beginPath();
+    ctx.arc(-orbR * 0.1, orbR * 0.1, orbR * 0.9, -Math.PI * 0.72, Math.PI * 0.18);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 4. Layered horizon ridge + foreground ground strip
+  ctx.fillStyle = cover.secondaryColor || style.palette[3];
+  ctx.globalAlpha = 0.72;
+  ctx.beginPath();
+  ctx.moveTo(0, h);
+  ctx.lineTo(0, h * 0.72);
+  ctx.lineTo(w * 0.28, h * 0.58);
+  ctx.lineTo(w * 0.56, h * 0.69);
+  ctx.lineTo(w * 0.84, h * 0.54);
+  ctx.lineTo(w, h * 0.65);
+  ctx.lineTo(w, h);
+  ctx.closePath();
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  drawGroundTile(ctx, 0, Math.round(h * 0.78), w, Math.ceil(h * 0.22), style, 1);
+
+  // 5. Hero silhouette anchored right-center
+  if (hero || w >= 240) {
+    const heroScale = Math.max(18, Math.min(40, h * 0.135));
+    drawBowoCharacter(ctx, w * 0.76, h * 0.76, heroScale, style, {
+      pose: 'attack',
+      facing: -1,
+      time: (cover.seed % 100) * 0.05,
+      rig3d: true,
+      yaw: -0.35,
+      customChar: hero ?? undefined,
+      overrides: overrides ?? DEFAULT_STYLE_OVERRIDES,
+    });
+  }
+
+  // 6. High-contrast left-third editorial cover typography backdrop
+  const textGrad = ctx.createLinearGradient(0, 0, w * 0.68, 0);
+  textGrad.addColorStop(0, 'rgba(9, 13, 24, 0.86)');
+  textGrad.addColorStop(0.75, 'rgba(9, 13, 24, 0.45)');
+  textGrad.addColorStop(1, 'rgba(9, 13, 24, 0)');
+  ctx.fillStyle = textGrad;
+  ctx.fillRect(0, 0, w * 0.68, h);
+
+  const padX = Math.max(14, w * 0.06);
+  const titleSize = Math.max(14, Math.min(28, Math.round(w * 0.055)));
+  const subSize = Math.max(9, Math.min(12, Math.round(w * 0.025)));
+
+  // Kicker badge
+  ctx.fillStyle = cover.accentColor || '#38bdf8';
+  ctx.font = `800 ${subSize}px system-ui, sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.fillText(`${cover.genreId.toUpperCase()} · ${cover.styleId.toUpperCase()}`, padX, h * 0.24);
+
+  // Main Cover Title (wrapped cleanly to max 2 lines with pixel-width fit)
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `900 ${titleSize}px system-ui, sans-serif`;
+  const words = cover.title.split(/\s+/).filter(Boolean);
+  let line1 = '';
+  let line2 = '';
+  const maxLineW = w * 0.54;
+  for (const word of words) {
+    const test = line1 ? `${line1} ${word}` : word;
+    if (!line2 && ctx.measureText(test).width <= maxLineW) {
+      line1 = test;
+    } else {
+      line2 = line2 ? `${line2} ${word}` : word;
+    }
+  }
+  ctx.fillText(line1 || cover.title.slice(0, 18), padX, h * 0.42);
+  if (line2) {
+    let fitted = line2;
+    while (fitted.length > 4 && ctx.measureText(fitted).width > maxLineW) {
+      fitted = `${fitted.slice(0, -2).trimEnd()}…`;
+    }
+    ctx.fillText(fitted, padX, h * 0.42 + titleSize * 1.15);
+  }
+
+  // Subtitle + edition footer
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
+  ctx.font = `600 ${subSize}px system-ui, sans-serif`;
+  ctx.fillText(cover.subtitle.slice(0, 42), padX, h * 0.7);
+}
+

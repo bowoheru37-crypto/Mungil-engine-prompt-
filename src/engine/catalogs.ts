@@ -1,4 +1,4 @@
-import type { AssetEntry, GenreTemplate, PaymentSku, RepoCredit } from './types';
+import type { AssetEntry, GenreTemplate, PaymentSku, RepoCredit } from './types.ts';
 
 export const GENRE_TEMPLATES: GenreTemplate[] = [
   {

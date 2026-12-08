@@ -19,7 +19,7 @@ import {
   drawUploadedPixelCrest,
   drawWeaponGeometry,
   resolveCharacterMetrics,
-} from './characterParts';
+} from './characterParts.ts';
 import {
   calcFogFactor,
   composeModelMatrix,
@@ -31,7 +31,7 @@ import {
   updateCameraModeAIsometric,
   updateCameraModeBFollow34,
   updateCameraModeCFpsRaycast,
-} from './qolbuSpace3d';
+} from './qolbuSpace3d.ts';
 import type {
   ArtStyleSpec,
   Camera3DPresetId,
@@ -42,7 +42,7 @@ import type {
   HairStyleId,
   SkillStyleId,
   StyleOverrides,
-} from './types';
+} from './types.ts';
 
 export interface ProjectedPoint {
   sx: number;

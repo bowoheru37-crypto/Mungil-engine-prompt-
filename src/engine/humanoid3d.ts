@@ -15,7 +15,7 @@ import type {
   GeneratedCharacterSpec,
   Mesh3DTriangle,
   Vec3Tuple,
-} from './types';
+} from './types.ts';
 
 function appendLoftedLimb(
   vertices: Vec3Tuple[],

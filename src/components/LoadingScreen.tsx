@@ -1,8 +1,10 @@
 import { Sparkles, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
+import { getStyleSpec, renderGameCoverToCanvas } from '../engine/artStyles';
 import { assetManager } from '../engine/assetManager';
 import { gameAtlasManager } from '../engine/gameAtlas';
+import { generateGameCoverAsset } from '../engine/generators';
 import {
   ART_STYLE_SHORT_OPTIONS,
   BEHAVIOR_STYLE_OPTIONS,
@@ -12,7 +14,14 @@ import {
   MOVEMENT_STYLE_OPTIONS,
   SKILL_STYLE_OPTIONS,
 } from '../engine/traitOptions';
-import type { DirectorCreativePlan, GameResourceStats, GeneratedGddPlan, PromptGenerationTraits } from '../engine/types';
+import type {
+  DirectorCreativePlan,
+  GameResourceStats,
+  GeneratedCharacterSpec,
+  GeneratedCoverAssetSpec,
+  GeneratedGddPlan,
+  PromptGenerationTraits,
+} from '../engine/types';
 
 interface LoadingScreenProps {
   promptText: string;
@@ -20,6 +29,10 @@ interface LoadingScreenProps {
   traits: PromptGenerationTraits;
   gdd?: GeneratedGddPlan | null;
   directorPlan?: DirectorCreativePlan | null;
+  coverAsset?: GeneratedCoverAssetSpec | null;
+  hero?: GeneratedCharacterSpec | null;
+  cartridgeSizeBytes?: number;
+  cartridgeCrcHex?: string;
   onCancel: () => void;
 }
 
@@ -30,9 +43,21 @@ const BUILD_STAGES = [
   { id: 'quarantine', label: 'Auto-optimizing draw calls, tris & Itel A70 budget', pct: 100 },
 ];
 
-export function LoadingScreen({ promptText, gameTitle, traits, gdd, directorPlan, onCancel }: LoadingScreenProps) {
+export function LoadingScreen({
+  promptText,
+  gameTitle,
+  traits,
+  gdd,
+  directorPlan,
+  coverAsset,
+  hero,
+  cartridgeSizeBytes,
+  cartridgeCrcHex,
+  onCancel,
+}: LoadingScreenProps) {
   const [stageIdx, setStageIdx] = useState(0);
   const [resourceStats, setResourceStats] = useState<GameResourceStats | null>(null);
+  const coverCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
     setStageIdx(0);
@@ -50,6 +75,25 @@ export function LoadingScreen({ promptText, gameTitle, traits, gdd, directorPlan
       window.clearTimeout(t3);
     };
   }, [promptText, traits]);
+
+  useEffect(() => {
+    const canvas = coverCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const style = getStyleSpec(traits.artStyleId);
+    const resolvedCover =
+      coverAsset ??
+      generateGameCoverAsset(
+        gdd?.seed ?? 7070,
+        promptText,
+        traits.artStyleId,
+        traits,
+        hero ?? undefined,
+        gameTitle
+      );
+    renderGameCoverToCanvas(ctx, canvas.width, canvas.height, resolvedCover, style, hero);
+  }, [coverAsset, gameTitle, gdd?.seed, hero, promptText, traits]);
 
   const activeStage = BUILD_STAGES[stageIdx] ?? BUILD_STAGES[BUILD_STAGES.length - 1];
   const modelLabel = GENERATOR_MODEL_OPTIONS.find((m) => m.id === traits.modelId)?.label ?? traits.modelId;
@@ -77,8 +121,15 @@ export function LoadingScreen({ promptText, gameTitle, traits, gdd, directorPlan
           {directorPlan?.storyPlot ?? gdd?.synopsis ?? (promptText.trim() || 'Action platformer world forged with procedural assets')}
         </p>
 
+        <canvas
+          ref={coverCanvasRef}
+          width={480}
+          height={180}
+          className="mt-3 aspect-[480/180] w-full rounded-xl border border-(--border) bg-slate-950"
+        />
+
         {/* Smooth Progress Track */}
-        <div className="mt-5 h-2.5 w-full overflow-hidden rounded-full bg-(--surface-2)">
+        <div className="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-(--surface-2)">
           <div
             className="h-full rounded-full bg-(--accent) transition-all duration-150"
             style={{ width: `${activeStage.pct}%` }}
@@ -86,7 +137,7 @@ export function LoadingScreen({ promptText, gameTitle, traits, gdd, directorPlan
         </div>
 
         {/* 4 Build Stages Checklist */}
-        <div className="mt-5 space-y-2">
+        <div className="mt-4 space-y-2">
           {BUILD_STAGES.map((st, idx) => {
             const done = idx < stageIdx;
             const current = idx === stageIdx;
@@ -130,9 +181,13 @@ export function LoadingScreen({ promptText, gameTitle, traits, gdd, directorPlan
               </div>
             </div>
             <div>
-              <div className="text-(--muted)">Engine Stack</div>
+              <div className="text-(--muted)">MGC2 Cartridge</div>
               <div className="font-mono-num font-bold uppercase text-(--text)">
-                {gdd ? gdd.targetEngineStack.slice(0, 3).join(' · ') : `${assetSummary.loadedCount} loaded`}
+                {typeof cartridgeSizeBytes === 'number' && cartridgeSizeBytes > 0
+                  ? `${cartridgeSizeBytes} B · ${cartridgeCrcHex ? `0x${cartridgeCrcHex}` : 'VERIFIED'}`
+                  : gdd
+                    ? gdd.targetEngineStack.slice(0, 3).join(' · ')
+                    : `${assetSummary.loadedCount} loaded`}
               </div>
             </div>
           </div>

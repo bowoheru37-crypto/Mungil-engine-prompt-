@@ -1,5 +1,5 @@
-import { CheckCircle2, Database, Download, FileJson, Package, ShieldCheck, Sliders, Trash2, Wrench } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { CheckCircle2, Database, Download, FileJson, Package, Play, ShieldCheck, Sliders, Trash2, Wrench } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { soundEngine } from '../../engine/audio';
 import {
@@ -10,6 +10,10 @@ import {
   parseGamePromptIntentV2,
   validateProjectQuarantine,
 } from '../../engine/binaryFoundation';
+import { compileGameToMgc2, decodeMgc2Cartridge, disassembleMgc2ToAsm } from '../../engine/cartridgeMgc2';
+import { compileBlueprintToMbin2 } from '../../engine/mbin2Compiler';
+import { compileGameProductionPackage } from '../../engine/productionCompiler';
+import { generateCompleteGameBlueprint } from '../../engine/generators';
 import {
   ART_STYLE_SHORT_OPTIONS,
   BEHAVIOR_STYLE_OPTIONS,
@@ -70,6 +74,8 @@ interface EditorParamsDrawerProps {
   onApplyCharacter: (char: GeneratedCharacterSpec) => void;
   onApplyBgmTrack: (track: GeneratedTrackSpec) => void;
   activeGdd?: GeneratedGddPlan | null;
+  cartridgeMgc2?: { bytes: Uint8Array; asm: string; crcHex: string } | null;
+  onApplyCartridgeAsm?: (asmSource: string) => { ok: boolean; bytesLen?: number; crcHex?: string; error?: string };
   onPublishToPublic?: () => void;
 }
 
@@ -125,6 +131,8 @@ export function EditorParamsDrawer({
   onApplyCharacter,
   onApplyBgmTrack,
   activeGdd,
+  cartridgeMgc2,
+  onApplyCartridgeAsm,
   onPublishToPublic,
 }: EditorParamsDrawerProps) {
   const [view, setView] = useState<DrawerSubView>('params');
@@ -139,6 +147,45 @@ export function EditorParamsDrawer({
     const parsed = parseGamePromptIntentV2(promptText, traits);
     return { ...parsed, title: gameName };
   }, [gameName, promptText, traits]);
+
+  const activeCartridge = useMemo(() => {
+    if (cartridgeMgc2) return cartridgeMgc2;
+    const bytes = compileGameToMgc2({
+      seed: projectSpecV2.seed || 7070,
+      title: gameName || projectSpecV2.title,
+      genreId: projectSpecV2.genreId,
+      renderMode,
+      physicsMode,
+      speedMul: 1.0,
+      gravityMul: 1.0,
+      traits,
+      bytecodeScript: projectSpecV2.sacredRules.length ? 'SET 1\nSPAWN 1\nPLAY 1\nEND' : 'SET 1\nEND',
+    });
+    const dec = decodeMgc2Cartridge(bytes);
+    return { bytes, asm: disassembleMgc2ToAsm(bytes), crcHex: dec.payloadCrcHex };
+  }, [cartridgeMgc2, gameName, physicsMode, projectSpecV2, renderMode, traits]);
+
+  const [asmDraft, setAsmDraft] = useState(() => activeCartridge.asm);
+  useEffect(() => {
+    setAsmDraft(activeCartridge.asm);
+  }, [activeCartridge.asm]);
+
+  const productionSnapshot = useMemo(() => {
+    if (view !== 'binary') return null;
+    const bp = {
+      ...generateCompleteGameBlueprint(projectSpecV2.seed || 1337, promptText, undefined, traits),
+      title: gameName || projectSpecV2.title,
+      renderMode,
+      physicsMode,
+    };
+    const pkg = compileGameProductionPackage(promptText, {
+      seed: bp.seed,
+      traits,
+      targetTier: requestedTier === 'auto' ? deviceProfile.activeTier : requestedTier,
+    });
+    const mbin = compileBlueprintToMbin2(bp);
+    return { pkg, mbin };
+  }, [deviceProfile.activeTier, gameName, physicsMode, projectSpecV2.seed, projectSpecV2.title, promptText, renderMode, requestedTier, traits, view]);
 
   const quarantine = useMemo(() => {
     return validateProjectQuarantine(JSON.stringify(projectSpecV2));
@@ -608,6 +655,117 @@ export function EditorParamsDrawer({
             <Download className="h-3.5 w-3.5" />
             <span>Export Sanitized JSON</span>
           </button>
+
+          <div className="space-y-2 rounded-xl border border-(--border) bg-(--surface-2) p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-(--text)">MGC2 Binary + MASM v2</span>
+              <span className="font-mono-num text-[10px] text-emerald-400">
+                {activeCartridge.bytes.byteLength} B · 0x{activeCartridge.crcHex}
+              </span>
+            </div>
+            <textarea
+              aria-label="MASM v2 Assembly"
+              rows={6}
+              value={asmDraft}
+              onChange={(e) => setAsmDraft(e.target.value)}
+              spellCheck={false}
+              className="w-full rounded-lg border border-(--border) bg-slate-950 p-2 font-mono text-[10px] leading-relaxed text-sky-300 outline-none focus:border-(--accent)"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {onApplyCartridgeAsm && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = onApplyCartridgeAsm(asmDraft);
+                    if (res.ok) {
+                      soundEngine.playSfx('settings_save');
+                      setStatusMsg(`Verified & Hot-Applied MGC2 (${res.bytesLen} B · CRC 0x${res.crcHex})`);
+                    } else {
+                      setStatusMsg(`MASM Error: ${res.error}`);
+                    }
+                  }}
+                  className="touch-btn inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-emerald-500 px-2.5 text-[11px] font-extrabold text-slate-950"
+                >
+                  <Play className="h-3 w-3 fill-current" />
+                  <span>Assemble &amp; Apply MASM</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  downloadPak(`${slugifyFilename(gameName, 'mungil')}.mgc2`, activeCartridge.bytes);
+                  setStatusMsg(`Downloaded ${activeCartridge.bytes.byteLength}B .mgc2 cartridge`);
+                }}
+                className="touch-btn rounded-lg border border-(--border) bg-(--surface) px-2.5 text-[11px] font-bold text-(--text)"
+              >
+                .mgc2
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerDownload(`${slugifyFilename(gameName, 'mungil')}.masm`, new Blob([asmDraft], { type: 'text/plain' }));
+                  setStatusMsg('Downloaded MASM v2 assembly source');
+                }}
+                className="touch-btn rounded-lg border border-(--border) bg-(--surface) px-2.5 text-[11px] font-bold text-(--text)"
+              >
+                .masm
+              </button>
+            </div>
+          </div>
+
+          {productionSnapshot && (
+            <div className="space-y-2 rounded-xl border border-(--border) bg-(--surface-2) p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-(--text)">Production Spec &amp; MBIN2 v2</span>
+                <span
+                  className={`font-mono-num rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                    productionSnapshot.pkg.validationReport.status === 'failed'
+                      ? 'bg-rose-500/20 text-rose-300'
+                      : 'bg-emerald-500/20 text-emerald-300'
+                  }`}
+                >
+                  {productionSnapshot.pkg.validationReport.status}
+                </span>
+              </div>
+              <div className="font-mono-num text-[10px] text-(--muted)">
+                QA {productionSnapshot.pkg.validationReport.checksPassed}/{productionSnapshot.pkg.validationReport.checksTotal} ·{' '}
+                MBIN2 {productionSnapshot.pkg.codeAndCompilation.mbin2BytesLength} B ·{' '}
+                CRC 0x{productionSnapshot.pkg.codeAndCompilation.mbin2CrcHex} ·{' '}
+                VM {productionSnapshot.pkg.codeAndCompilation.vmSmokeRun.steps} steps
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const filename = `${slugifyFilename(gameName, 'mungil')}_production_spec.json`;
+                    downloadJsonFile(filename, JSON.stringify(productionSnapshot.pkg, null, 2));
+                    soundEngine.playSfx('settings_save');
+                    setStatusMsg(
+                      `Exported ${filename} (status: ${productionSnapshot.pkg.validationReport.status})`
+                    );
+                  }}
+                  className="touch-btn inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-(--accent) px-2.5 text-[11px] font-extrabold text-(--accent-ink)"
+                >
+                  <FileJson className="h-3.5 w-3.5" />
+                  <span>Production Spec JSON</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!productionSnapshot.mbin.ok}
+                  onClick={() => {
+                    downloadPak(`${slugifyFilename(gameName, 'mungil')}.mbin2`, productionSnapshot.mbin.binary);
+                    soundEngine.playSfx('settings_save');
+                    setStatusMsg(
+                      `Downloaded verified ${productionSnapshot.mbin.binary.byteLength}B .mbin2 binary`
+                    );
+                  }}
+                  className="touch-btn rounded-lg border border-(--border) bg-(--surface) px-2.5 text-[11px] font-bold text-(--text) disabled:opacity-45"
+                >
+                  .mbin2
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="space-y-2 rounded-xl border border-(--border) bg-(--surface-2) p-3">
             <div className="font-bold text-(--text)">Multi-Engine Scene Export</div>

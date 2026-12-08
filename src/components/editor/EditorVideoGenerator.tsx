@@ -12,7 +12,7 @@ import {
 import { soundEngine } from '../../engine/audio';
 import { createDeviceProfile } from '../../engine/deviceProfiler';
 import { createLevelWorld, type GameWorld } from '../../engine/gameSimulation';
-import { composeMovieFromPrompt } from '../../engine/generators';
+import { composeMovieFromPrompt, generateStateMachineSpec } from '../../engine/generators';
 import {
   FANTASY_VFX_SHADER_PRESETS,
   getFantasyVfxPreset,
@@ -35,6 +35,7 @@ import type {
   FantasyVfxShaderSpec,
   GeneratedCharacterSpec,
   GeneratedCutsceneSpec,
+  GeneratedStateMachineSpec,
   PromptGenerationTraits,
   StyleOverrides,
   VideoBinaryHeaderInfo,
@@ -53,6 +54,7 @@ interface EditorVideoGeneratorProps {
   customCharacter: GeneratedCharacterSpec | null;
   activeVfxShader?: FantasyVfxShaderSpec;
   onSelectVfxShader?: (shader: FantasyVfxShaderSpec) => void;
+  onApplyMovementFsm?: (fsm: GeneratedStateMachineSpec) => void;
   onSaveAsset: (item: AudiovisualAssetItem) => void;
 }
 
@@ -76,6 +78,7 @@ export function EditorVideoGenerator({
   customCharacter,
   activeVfxShader,
   onSelectVfxShader,
+  onApplyMovementFsm,
   onSaveAsset,
 }: EditorVideoGeneratorProps) {
   const [seed, setSeed] = useState(777);
@@ -606,10 +609,31 @@ export function EditorVideoGenerator({
 
           {/* Action Toolbar */}
           <div className="mt-3 flex flex-wrap items-center gap-2">
+            {onApplyMovementFsm && (
+              <button
+                type="button"
+                onClick={() => {
+                  const baseFsm = generateStateMachineSpec(seed, 'movement', cutsceneSpec.title);
+                  const speedScale = fps === 30 ? 1.08 : 0.96;
+                  const syncedStates = baseFsm.states.map((st, idx) => ({
+                    ...st,
+                    speedMul: Number((st.speedMul * speedScale + (motionAnalysis?.frameEnergies[idx] ?? 0) * 0.25).toFixed(2)),
+                  }));
+                  const nextFsm: GeneratedStateMachineSpec = { ...baseFsm, states: syncedStates };
+                  onSelectVfxShader?.(currentShader);
+                  onApplyMovementFsm(nextFsm);
+                  soundEngine.playSfx('settings_save');
+                  setStatusMsg(`Applied Motion FSM (${nextFsm.states.length} states) & VFX "${currentShader.name}" to Game`);
+                }}
+                className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
+              >
+                Apply Motion FSM &amp; VFX
+              </button>
+            )}
             <button
               type="button"
               onClick={handleSaveToLibrary}
-              className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
+              className="touch-btn rounded-xl border border-(--border) bg-(--surface-2) px-3.5 text-xs font-bold text-(--text) hover:border-(--accent)"
             >
               Save to Library
             </button>

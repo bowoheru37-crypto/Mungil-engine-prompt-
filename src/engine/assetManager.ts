@@ -6,7 +6,7 @@
  * - Sub-millisecond procedural cache lookup with zero network dependency
  */
 
-import type { AssetManagerStats, ManagedAssetRecord } from './types';
+import type { AssetManagerStats, ManagedAssetRecord } from './types.ts';
 
 const INITIAL_ASSETS: Array<Omit<ManagedAssetRecord, 'loaded' | 'refCount' | 'lastUsedMs' | 'loadTimeMs'>> = [
   { id: 'player_bowo_rig', label: 'Bowo 2D/3D Rig & Animations', category: 'character', levelScope: 0, estimatedBytes: 42_000, pinned: true },

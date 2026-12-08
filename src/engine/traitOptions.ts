@@ -7,7 +7,7 @@ import type {
   PerspectiveConnectorId,
   PromptGenerationTraits,
   SkillStyleId,
-} from './types';
+} from './types.ts';
 
 export const GENERATOR_MODEL_OPTIONS: Array<{
   id: GeneratorModelId;
@@ -21,6 +21,9 @@ export const GENERATOR_MODEL_OPTIONS: Array<{
   { id: 'wan-motion-2d3d', label: 'Wan Motion 2D/3D', specialty: 'Dynamic camera keyframes, kinetic trails & VFX loops', paletteShift: 3 },
   { id: 'lyria-tracker-synth', label: 'Lyria Tracker Synth', specialty: 'Harmonic scales, BPM-locked audio & expressive voice curves', paletteShift: 4 },
   { id: 'gemini-hybrid', label: 'Gemini Hybrid Studio', specialty: 'Cohesive cross-modal Image + Music + Video synchronization', paletteShift: 5 },
+  { id: 'openrouter-hybrid', label: 'OpenRouter Multi-LLM', specialty: 'Cross-provider structured GDD & prompt routing via OpenRouter', paletteShift: 6 },
+  { id: 'meta-muse-studio', label: 'Meta AI Muse Studio', specialty: 'Agentic gameplay choreography & world narrative via Meta AI', paletteShift: 7 },
+  { id: 'lmstudio-local-ts', label: 'LM Studio Local (TS)', specialty: 'Private local structured-JSON model inference via LM Studio TS', paletteShift: 8 },
 ];
 
 export const HAIR_STYLE_OPTIONS: Array<{ id: HairStyleId; label: string; cue: string }> = [

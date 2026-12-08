@@ -295,20 +295,27 @@ export function OpenWorld3DCanvas({
     } catch {
       rendererName = '';
     }
-    const isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(rendererName);
+    const isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render|Subzero|WARP/i.test(rendererName);
     const isWebGL2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
+    if (isSoftwareGl) {
+      renderer.setPixelRatio(1);
+    }
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(56, Math.max(1, mount.clientWidth) / Math.max(1, mount.clientHeight), 0.2, 160);
 
-    // RoomEnvironment + PMREMGenerator (shared standard lighting)
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.7;
+    // RoomEnvironment + PMREMGenerator only on hardware GPU (too heavy for software GL / low-end rasterizers)
+    let pmrem: THREE.PMREMGenerator | null = null;
+    let envRT: THREE.WebGLRenderTarget | null = null;
+    if (!isSoftwareGl) {
+      pmrem = new THREE.PMREMGenerator(renderer);
+      envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      scene.environment = envRT.texture;
+      scene.environmentIntensity = 0.7;
+    }
 
-    const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.72);
-    const dirLight = new THREE.DirectionalLight(0xfff1d6, 1.45);
+    const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x1e293b, isSoftwareGl ? 1.05 : 0.72);
+    const dirLight = new THREE.DirectionalLight(0xfff1d6, isSoftwareGl ? 1.7 : 1.45);
     dirLight.position.set(14, 24, 16);
     scene.add(hemiLight, dirLight);
 
@@ -564,12 +571,14 @@ export function OpenWorld3DCanvas({
       dynamicGroup.add(companionMesh);
     };
 
-    // Pacing loop: GPU uses rAF, Software GL uses WebGL2 fenceSync + 80ms afterDraw pacing
+    // Pacing loop: GPU uses rAF, Software/slow GL dynamically engages WebGL2 fenceSync + 80ms pacing
     let disposed = false;
     let rafId = 0;
     let softTimerId = 0;
     let activeSync: WebGLSync | null = null;
     let lastTickMs = performance.now();
+    let usePacedSoftwareLoop = isSoftwareGl;
+    let slowDrawStreak = 0;
 
     const afterDraw = (onReady: () => void) => {
       if (disposed) return;
@@ -583,7 +592,7 @@ export function OpenWorld3DCanvas({
         const poll = () => {
           if (disposed) return;
           if (activeSync && gl.getSyncParameter(activeSync, gl.SYNC_STATUS) !== gl.SIGNALED) {
-            softTimerId = window.setTimeout(poll, 12);
+            softTimerId = window.setTimeout(poll, 16);
             return;
           }
           if (activeSync) {
@@ -770,10 +779,25 @@ export function OpenWorld3DCanvas({
           camera.lookAt(lookX, lookY, lookZ);
         }
 
+        const drawStartMs = performance.now();
         renderer.render(scene, camera);
+        const drawMs = performance.now() - drawStartMs;
+        if (!usePacedSoftwareLoop) {
+          if (drawMs > 28) {
+            slowDrawStreak += 1;
+            if (slowDrawStreak >= 2) {
+              usePacedSoftwareLoop = true;
+              renderer.setPixelRatio(1);
+              scene.environment = null;
+              resize();
+            }
+          } else {
+            slowDrawStreak = 0;
+          }
+        }
       }
 
-      if (isSoftwareGl) {
+      if (usePacedSoftwareLoop) {
         afterDraw(tick);
       } else {
         rafId = window.requestAnimationFrame(tick);
@@ -797,8 +821,8 @@ export function OpenWorld3DCanvas({
       projGeo.dispose();
       projPlayerMat.dispose();
       projEnemyMat.dispose();
-      envRT.dispose();
-      pmrem.dispose();
+      envRT?.dispose();
+      pmrem?.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === mount) {
         mount.removeChild(renderer.domElement);
