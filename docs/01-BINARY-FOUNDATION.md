@@ -34,10 +34,14 @@ All binary containers use **Little-Endian (LE)** byte ordering and canonical 32-
 
 ---
 
-## 3. 16-Bit Bytecode VM (`src/engine/bytecode.ts`)
+## 3. Bytecode VMs (`bytecode.ts` & Typed Mungil `mbin2Compiler.ts`)
 
-- Instruction format: 16-bit word with `bits 15..10 = 6-bit opcode` (`SAY`, `CHOICE`, `SET`, `ADD`, `CMP`, `JMP`, `JZ`, `SPAWN`, `PLAY`, `WAIT`, `END`) and `bits 9..0 = 10-bit operand`.
-- Execution: Runs inside fixed `Int32Array(16)` registers with a configurable `maxSteps` guard (`256` default) to prevent infinite loops or ANRs.
+- **Compact Script VM (`src/engine/bytecode.ts`):** 16-bit words (`bits 15..10 = opcode`, `bits 9..0 = operand`) executed inside `Int32Array(16)` registers with a `256`-step guard.
+- **Typed Mungil Compiler & MBIN2 v2 Pipeline (`src/engine/mbin2Compiler.ts`):**
+  - Canonical compilation flow: `.mg -> parseTypedMungil -> validateMungilSemantics -> lowerAstToTypedIr -> optimizeTypedIr -> lowerTypedIrToMbin2 -> verifyMbin2Binary -> executeMbin2Vm`.
+  - **IR Optimizer (`optimizeTypedIr`):** Basic-block `LOADI + LOADI + op` constant folding, redundant self-`MOV`/`NOP` removal, and dead-temp `MOV` fusion with safe branch-target (`JMP`/`JZ`) remapping, reporting exact `TypedIrOptimizationReport` counts.
+  - **Verifier & Disassembler (`verifyMbin2Binary`, `disassembleMbin2ToAsm`):** Checks 28-byte `'MBIN'` v2 headers, FNV-1a payload integrity, capability bitmasks (`audio`, `spawn`, `hud`, `camera`, `quest`, `particle`), instruction/register bounds, and rejects unconditional `JMP` self-loops (`imm === pc`).
+  - **Sandboxed Register VM (`executeMbin2Vm`):** Fixed `Int32Array(16)` registers, bounded `maxGas` budget (`256` default / `4096` max), and capability-checked `Mbin2HostApi` callbacks.
 
 ---
 

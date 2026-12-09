@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
+import { computeThreeCameraPose } from '../engine/dimensionEngine';
 import { getStyleSpec } from '../engine/artStyles';
 import { getWorldLevelDef, type GameWorld } from '../engine/gameSimulation';
 import {
@@ -19,6 +20,7 @@ import type {
   GeneratedCharacterSpec,
   GeneratedMesh3DSpec,
   GameShellState,
+  PerspectiveConnectorId,
   StyleOverrides,
   WeatherKind,
 } from '../engine/types';
@@ -30,6 +32,7 @@ export interface OpenWorld3DCanvasProps {
   customPalettes: Partial<Record<ArtStyleId, string[]>>;
   styleOverrides: StyleOverrides;
   cameraPreset: Camera3DPresetId;
+  perspectiveConnector?: PerspectiveConnectorId;
   weather: WeatherKind;
   deviceProfile: DeviceProfile;
   customCharacter?: GeneratedCharacterSpec | null;
@@ -219,6 +222,7 @@ export function OpenWorld3DCanvas({
   styleId,
   customPalettes,
   cameraPreset,
+  perspectiveConnector = '2_5d_parallax',
   weather,
   deviceProfile,
   customCharacter,
@@ -234,6 +238,7 @@ export function OpenWorld3DCanvas({
     styleId,
     customPalettes,
     cameraPreset,
+    perspectiveConnector,
     weather,
     deviceProfile,
     customCharacter,
@@ -246,6 +251,7 @@ export function OpenWorld3DCanvas({
     styleId,
     customPalettes,
     cameraPreset,
+    perspectiveConnector,
     weather,
     deviceProfile,
     customCharacter,
@@ -579,6 +585,7 @@ export function OpenWorld3DCanvas({
     let lastTickMs = performance.now();
     let usePacedSoftwareLoop = isSoftwareGl;
     let slowDrawStreak = 0;
+    const threeCamOut = { camX: 0, camY: 4.2, camZ: 11.4, lookX: 0, lookY: 1.1, lookZ: 0, fov: 56 };
 
     const afterDraw = (onReady: () => void) => {
       if (disposed) return;
@@ -745,38 +752,27 @@ export function OpenWorld3DCanvas({
           projectilePool[i].visible = false;
         }
 
-        // Smooth Exponential Camera Preset Tracking
+        // Smooth Exponential Camera Tracking unified across all 10 perspectives via dimensionEngine
         if (heroGroup) {
-          const hx = heroGroup.position.x;
-          const hy = heroGroup.position.y;
-          let targetCamX = hx + world.player.facing * 1.4;
-          let targetCamY = hy + 4.2;
-          let targetCamZ = 11.4;
-          let lookX = hx + world.player.facing * 1.6;
-          let lookY = hy + 1.1;
-          let lookZ = 0;
-
-          if (cfg.cameraPreset === 'iso_fixed') {
-            targetCamX = hx + 7.5;
-            targetCamY = hy + 8.5;
-            targetCamZ = 8.5;
-            lookX = hx;
-            lookY = hy + 0.8;
-          } else if (cfg.cameraPreset === 'fps_raycast') {
-            targetCamX = hx - world.player.facing * 1.1;
-            targetCamY = hy + 1.85;
-            targetCamZ = 1.6;
-            lookX = hx + world.player.facing * 7.5;
-            lookY = hy + 1.4;
-            lookZ = 0;
+          computeThreeCameraPose(
+            cfg.perspectiveConnector,
+            cfg.cameraPreset,
+            heroGroup.position.x,
+            heroGroup.position.y,
+            world.player.facing,
+            threeCamOut
+          );
+          if (Math.abs(camera.fov - threeCamOut.fov) > 0.5) {
+            camera.fov = threeCamOut.fov;
+            camera.updateProjectionMatrix();
           }
 
           const smooth = cameraInitialized ? 1 - Math.exp(-8.5 * dt) : 1;
           cameraInitialized = true;
-          camera.position.x += (targetCamX - camera.position.x) * smooth;
-          camera.position.y += (Math.max(0.8, targetCamY) - camera.position.y) * smooth;
-          camera.position.z += (targetCamZ - camera.position.z) * smooth;
-          camera.lookAt(lookX, lookY, lookZ);
+          camera.position.x += (threeCamOut.camX - camera.position.x) * smooth;
+          camera.position.y += (Math.max(0.8, threeCamOut.camY) - camera.position.y) * smooth;
+          camera.position.z += (threeCamOut.camZ - camera.position.z) * smooth;
+          camera.lookAt(threeCamOut.lookX, threeCamOut.lookY, threeCamOut.lookZ);
         }
 
         const drawStartMs = performance.now();

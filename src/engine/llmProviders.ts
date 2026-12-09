@@ -205,12 +205,19 @@ export function validateLmStudioServerBaseUrl(rawUrl: string | undefined): {
     return { valid: false, normalizedBaseUrl: null, reason: 'Embedded credentials are not allowed in LMSTUDIO_BASE_URL.' };
   }
   const host = parsed.hostname.toLowerCase();
+  const bareHost = host.replace(/^\[|\]$/g, '');
   if (
-    host === '169.254.169.254' ||
-    host.startsWith('169.254.') ||
-    host === 'metadata.google.internal' ||
-    host === 'metadata' ||
-    host === '0.0.0.0'
+    bareHost === '169.254.169.254' ||
+    bareHost.startsWith('169.254.') ||
+    bareHost === 'metadata.google.internal' ||
+    bareHost === 'metadata' ||
+    bareHost === '0.0.0.0' ||
+    bareHost === '::' ||
+    bareHost.startsWith('fe80:') ||
+    bareHost.startsWith('::ffff:169.254.') ||
+    bareHost.startsWith('::ffff:a9fe:') ||
+    bareHost === '::ffff:0:0' ||
+    bareHost === 'fd00:ec2::254'
   ) {
     return { valid: false, normalizedBaseUrl: null, reason: 'Blocked metadata/wildcard host in LMSTUDIO_BASE_URL.' };
   }

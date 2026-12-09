@@ -91,11 +91,14 @@ export const CAMERA_PERSPECTIVE_OPTIONS: Array<{
 }> = [
   { id: '2_5d_parallax', label: '2.5D Parallax Side', cue: 'Layered foreground/midground depth scroll' },
   { id: 'isometric', label: 'Isometric 2.5D', cue: 'Diagonal diamond projection & elevation sorting' },
+  { id: 'hexagonal', label: 'Hexagonal Tactical 2.5D', cue: 'Hex-grid spatial depth projection' },
   { id: 'top_down', label: 'Top-Down 8-Way', cue: 'Free overhead arena navigation' },
   { id: 'pseudo_3d_zstack', label: '3D-Stack Character', cue: 'Multi-slice volumetric hero + depth camera' },
-  { id: 'fake_3d_raycast', label: 'First-Person Raycast', cue: 'Corridor raycast depth projection' },
+  { id: 'fake_3d_raycast', label: 'Fake 3D Raycast', cue: 'DDA corridor column raycast depth projection' },
+  { id: 'first_person', label: 'First-Person 3D View', cue: 'Cockpit/FPS depth reticle perspective' },
   { id: 'third_person', label: 'Mode-7 / Chase 3/4', cue: 'Tilted chase horizon perspective' },
   { id: '2d_side_h', label: 'Classic 2D Side', cue: 'Clean horizontal pixel platformer framing' },
+  { id: '2d_side_v', label: 'Vertical 2D Spire', cue: 'Vertical climb & aerial arcade ascent framing' },
 ];
 
 export const ART_STYLE_SHORT_OPTIONS: Array<{ id: ArtStyleId; label: string }> = [

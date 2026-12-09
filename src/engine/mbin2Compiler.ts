@@ -858,6 +858,209 @@ export function lowerAstToTypedIr(ast: MungilAstProgram, sem: SemanticValidation
 // 3. MBIN2 v2 LOWERING & VERIFIER
 // ============================================================================
 
+export interface TypedIrOptimizationReport {
+  beforeInstrCount: number;
+  afterInstrCount: number;
+  eliminatedNopsAndSelfMoves: number;
+  foldedConstants: number;
+}
+
+const OPCODE_NAMES_BY_CODE = new Map<number, string>(
+  Object.entries(MBIN2_OPCODES).map(([name, code]) => [code, name])
+);
+
+function isSignedImm14(v: number): boolean {
+  return Number.isInteger(v) && v >= -4096 && v <= 4095;
+}
+
+function isRegDeadAfter(instrs: TypedIrInstr[], startPc: number, reg: number): boolean {
+  for (let i = startPc; i < instrs.length; i++) {
+    const ins = instrs[i];
+    const readsA =
+      ins.op === 'MOV' ||
+      ins.op === 'ADD' ||
+      ins.op === 'SUB' ||
+      ins.op === 'MUL' ||
+      ins.op === 'DIV' ||
+      ins.op === 'CMPEQ' ||
+      ins.op === 'CMPNE' ||
+      ins.op === 'CMPLT' ||
+      ins.op === 'CMPLE' ||
+      ins.op === 'CMPGT' ||
+      ins.op === 'CMPGE' ||
+      ins.op === 'AND' ||
+      ins.op === 'OR' ||
+      ins.op === 'JZ' ||
+      ins.op === 'CALL_HOST' ||
+      ins.op === 'EMIT' ||
+      ins.op === 'RET';
+    const readsB =
+      ins.op === 'ADD' ||
+      ins.op === 'SUB' ||
+      ins.op === 'MUL' ||
+      ins.op === 'DIV' ||
+      ins.op === 'CMPEQ' ||
+      ins.op === 'CMPNE' ||
+      ins.op === 'CMPLT' ||
+      ins.op === 'CMPLE' ||
+      ins.op === 'CMPGT' ||
+      ins.op === 'CMPGE' ||
+      ins.op === 'AND' ||
+      ins.op === 'OR' ||
+      ins.op === 'CALL_HOST';
+    if ((readsA && ins.ra === reg) || (readsB && ins.rb === reg)) return false;
+    if (ins.op === 'JMP' || ins.op === 'JZ') return false;
+    const writesRd =
+      ins.op !== 'NOP' &&
+      ins.op !== 'EMIT' &&
+      ins.op !== 'RET' &&
+      ins.op !== 'HALT';
+    if (writesRd && ins.rd === reg) return true;
+  }
+  return true;
+}
+
+/**
+ * Performs safe basic-block constant folding, dead temp elimination, and self-move/NOP removal
+ * while remapping every JMP/JZ branch target deterministically.
+ */
+export function optimizeTypedIr(ir: TypedIrProgram): {
+  ir: TypedIrProgram;
+  report: TypedIrOptimizationReport;
+} {
+  const beforeInstrCount = ir.instructions.length;
+  const working: Array<TypedIrInstr | null> = ir.instructions.map((ins) => ({ ...ins }));
+  const branchTargets = new Set<number>();
+  for (const ins of working) {
+    if (ins && (ins.op === 'JMP' || ins.op === 'JZ')) {
+      branchTargets.add(ins.imm14);
+    }
+  }
+
+  let eliminatedNopsAndSelfMoves = 0;
+  let foldedConstants = 0;
+
+  for (let i = 0; i < working.length; i++) {
+    const ins = working[i];
+    if (!ins) continue;
+
+    // 1. Remove NOP or redundant self-MOV (except if sole remaining terminal)
+    if ((ins.op === 'NOP' || (ins.op === 'MOV' && ins.rd === ins.ra)) && i < working.length - 1) {
+      working[i] = null;
+      eliminatedNopsAndSelfMoves += 1;
+      continue;
+    }
+
+    // 2. Fold LOADI + LOADI + pure binary ALU/CMP within one basic block when temp operands are dead afterward
+    if (
+      i + 2 < working.length &&
+      !branchTargets.has(i + 1) &&
+      !branchTargets.has(i + 2)
+    ) {
+      const a = working[i];
+      const b = working[i + 1];
+      const c = working[i + 2];
+      if (
+        a &&
+        b &&
+        c &&
+        a.op === 'LOADI' &&
+        b.op === 'LOADI' &&
+        a.rd !== b.rd &&
+        a.rd >= 10 &&
+        b.rd >= 10 &&
+        c.ra === a.rd &&
+        c.rb === b.rd
+      ) {
+        let folded: number | null = null;
+        if (c.op === 'ADD') folded = (a.imm14 + b.imm14) | 0;
+        else if (c.op === 'SUB') folded = (a.imm14 - b.imm14) | 0;
+        else if (c.op === 'MUL') folded = Math.imul(a.imm14, b.imm14) | 0;
+        else if (c.op === 'CMPEQ') folded = a.imm14 === b.imm14 ? 1 : 0;
+        else if (c.op === 'CMPNE') folded = a.imm14 !== b.imm14 ? 1 : 0;
+        else if (c.op === 'CMPLT') folded = a.imm14 < b.imm14 ? 1 : 0;
+        else if (c.op === 'CMPLE') folded = a.imm14 <= b.imm14 ? 1 : 0;
+        else if (c.op === 'CMPGT') folded = a.imm14 > b.imm14 ? 1 : 0;
+        else if (c.op === 'CMPGE') folded = a.imm14 >= b.imm14 ? 1 : 0;
+        else if (c.op === 'AND') folded = a.imm14 !== 0 && b.imm14 !== 0 ? 1 : 0;
+        else if (c.op === 'OR') folded = a.imm14 !== 0 || b.imm14 !== 0 ? 1 : 0;
+
+        if (
+          folded !== null &&
+          isSignedImm14(folded) &&
+          (c.rd === a.rd || isRegDeadAfter(ir.instructions, i + 3, a.rd)) &&
+          (c.rd === b.rd || isRegDeadAfter(ir.instructions, i + 3, b.rd))
+        ) {
+          working[i] = null;
+          working[i + 1] = null;
+          working[i + 2] = { op: 'LOADI', typeTag: c.typeTag, rd: c.rd, ra: 0, rb: 0, imm14: folded };
+          foldedConstants += 1;
+          eliminatedNopsAndSelfMoves += 2;
+          continue;
+        }
+      }
+    }
+
+    // 3. Fuse dead-temp compute + immediate MOV rd, temp -> compute directly into rd
+    if (i + 1 < working.length && !branchTargets.has(i + 1)) {
+      const a = working[i];
+      const b = working[i + 1];
+      if (
+        a &&
+        b &&
+        b.op === 'MOV' &&
+        a.rd >= 10 &&
+        a.rd < 15 &&
+        b.ra === a.rd &&
+        a.op !== 'CALL_HOST' &&
+        a.op !== 'JMP' &&
+        a.op !== 'JZ' &&
+        a.op !== 'EMIT' &&
+        a.op !== 'RET' &&
+        a.op !== 'HALT' &&
+        isRegDeadAfter(ir.instructions, i + 2, a.rd)
+      ) {
+        a.rd = b.rd;
+        working[i + 1] = null;
+        eliminatedNopsAndSelfMoves += 1;
+      }
+    }
+  }
+
+  // Build compacted instruction stream + exact old->new index map
+  const compacted: TypedIrInstr[] = [];
+  const oldToNew = new Int32Array(working.length + 1);
+  for (let i = 0; i < working.length; i++) {
+    oldToNew[i] = compacted.length;
+    const item = working[i];
+    if (item) compacted.push(item);
+  }
+  oldToNew[working.length] = Math.max(0, compacted.length - 1);
+
+  for (let i = 0; i < compacted.length; i++) {
+    const ins = compacted[i];
+    if (ins.op === 'JMP' || ins.op === 'JZ') {
+      const clampedOld = Math.max(0, Math.min(working.length, ins.imm14));
+      ins.imm14 = Math.max(0, Math.min(compacted.length - 1, oldToNew[clampedOld]));
+    }
+  }
+
+  return {
+    ir: {
+      capMask: ir.capMask,
+      constants: ir.constants,
+      instructions: compacted,
+      symbolRegisters: ir.symbolRegisters,
+    },
+    report: {
+      beforeInstrCount,
+      afterInstrCount: compacted.length,
+      eliminatedNopsAndSelfMoves,
+      foldedConstants,
+    },
+  };
+}
+
 export interface Mbin2Header {
   version: number;
   flags: number;
@@ -882,6 +1085,8 @@ export interface Mbin2CompileResult {
   ast: MungilAstProgram;
   semantics: SemanticValidationResult;
   ir: TypedIrProgram;
+  irOptimization: TypedIrOptimizationReport;
+  disassembly: string;
   binary: Uint8Array;
   verification: Mbin2VerificationResult;
   errors: string[];
@@ -1016,6 +1221,9 @@ export function verifyMbin2Binary(bytes: Uint8Array): Mbin2VerificationResult {
       if ((op === MBIN2_OPCODES.JMP || op === MBIN2_OPCODES.JZ) && immU >= instrCount) {
         errors.push(`MBIN2 pc=${pc}: branch target ${immU} >= instrCount ${instrCount}`);
       }
+      if (op === MBIN2_OPCODES.JMP && immU === pc) {
+        errors.push(`MBIN2 pc=${pc}: unconditional self-loop forbidden by sandbox verifier`);
+      }
       if (op === MBIN2_OPCODES.CALL_HOST) {
         const capName = CAP_BY_INDEX[immU];
         if (!capName) {
@@ -1052,17 +1260,77 @@ export function verifyMbin2Binary(bytes: Uint8Array): Mbin2VerificationResult {
   };
 }
 
+/**
+ * Disassembles a verified MBIN2 v2 binary into human-inspectable Mungil assembly listing.
+ */
+export function disassembleMbin2ToAsm(bytes: Uint8Array): string {
+  const check = verifyMbin2Binary(bytes);
+  if (!check.header) {
+    return `; INVALID MBIN2: ${check.errors[0] ?? 'unreadable header'}`;
+  }
+  const h = check.header;
+  const lines: string[] = [
+    `; MBIN2 v${h.version} · caps=0x${h.capMask.toString(16)} · consts=${h.constCount} · instrs=${h.instrCount} · crc32=${h.crc32Hex}`,
+  ];
+  const consts: number[] = [];
+  let off = MBIN2_HEADER_BYTES;
+  for (let i = 0; i < h.constCount; i++) {
+    const val = readI32LE(bytes, off);
+    consts.push(val);
+    lines.push(`.const k${i} = ${val}`);
+    off += 4;
+  }
+  for (let pc = 0; pc < h.instrCount; pc++) {
+    const word = readU32LE(bytes, off + pc * 4);
+    const op = (word >>> 26) & 0x3f;
+    const rd = (word >>> 22) & 0xf;
+    const ra = (word >>> 18) & 0xf;
+    const rb = (word >>> 14) & 0xf;
+    const immU = word & 0x3fff;
+    const name = OPCODE_NAMES_BY_CODE.get(op) ?? `OP_${op}`;
+    const addr = String(pc).padStart(4, '0');
+    if (op === MBIN2_OPCODES.LOADI) {
+      lines.push(`${addr}: ${name} r${rd}, ${signExtend14(immU)}`);
+    } else if (op === MBIN2_OPCODES.LOADK) {
+      lines.push(`${addr}: ${name} r${rd}, k${immU} ; ${consts[immU] ?? 0}`);
+    } else if (op === MBIN2_OPCODES.CALL_HOST) {
+      const cap = CAP_BY_INDEX[immU] ?? `cap#${immU}`;
+      lines.push(`${addr}: ${name} ${cap}(r${ra}, r${rb}) -> r${rd}`);
+    } else if (op === MBIN2_OPCODES.JMP) {
+      lines.push(`${addr}: ${name} ${String(immU).padStart(4, '0')}`);
+    } else if (op === MBIN2_OPCODES.JZ) {
+      lines.push(`${addr}: ${name} r${ra}, ${String(immU).padStart(4, '0')}`);
+    } else if (op === MBIN2_OPCODES.EMIT) {
+      lines.push(`${addr}: ${name} #${immU}, r${ra}`);
+    } else if (op === MBIN2_OPCODES.MOV) {
+      lines.push(`${addr}: ${name} r${rd}, r${ra}`);
+    } else if (op === MBIN2_OPCODES.RET) {
+      lines.push(`${addr}: ${name} r${ra}`);
+    } else if (op === MBIN2_OPCODES.HALT || op === MBIN2_OPCODES.NOP) {
+      lines.push(`${addr}: ${name}`);
+    } else {
+      lines.push(`${addr}: ${name} r${rd}, r${ra}, r${rb}`);
+    }
+  }
+  return lines.join('\n');
+}
+
 export function compileTypedMungilToMbin2(source: string): Mbin2CompileResult {
   const { ast, errors: parseErrors } = parseTypedMungil(source);
   const semantics = validateMungilSemantics(ast);
-  const { ir, errors: irErrors } = lowerAstToTypedIr(ast, semantics);
+  const { ir: rawIr, errors: irErrors } = lowerAstToTypedIr(ast, semantics);
+  const { ir, report: irOptimization } = optimizeTypedIr(rawIr);
   const combinedErrors = [...parseErrors, ...semantics.errors, ...irErrors];
 
   let binary: Uint8Array = new Uint8Array(0);
   let verification: Mbin2VerificationResult = { valid: false, errors: combinedErrors };
+  let disassembly = '';
   if (combinedErrors.length === 0) {
     binary = lowerTypedIrToMbin2(ir);
     verification = verifyMbin2Binary(binary);
+    if (verification.valid) {
+      disassembly = disassembleMbin2ToAsm(binary);
+    }
   }
 
   return {
@@ -1071,6 +1339,8 @@ export function compileTypedMungilToMbin2(source: string): Mbin2CompileResult {
     ast,
     semantics,
     ir,
+    irOptimization,
+    disassembly,
     binary,
     verification,
     errors: [...combinedErrors, ...(verification.valid ? [] : verification.errors)],

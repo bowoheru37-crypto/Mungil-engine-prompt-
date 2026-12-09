@@ -18,6 +18,8 @@ import type {
   CharacterWeaponVariant,
   GeneratedCharacterSpec,
   HairStyleId,
+  ImageAnimKeyframeSpec,
+  PerspectivePoseProjection,
   SkillStyleId,
 } from './types.ts';
 
@@ -742,15 +744,69 @@ export function getOrLoadUploadedImage(dataUrl: string): HTMLImageElement | null
 }
 
 /**
+ * Draws lightweight camera-perspective ground anchor marker (diamond/hex/ring/thruster)
+ * shared across 2D & 3D-Stack character renderers.
+ */
+export function drawPerspectiveGroundMarker(
+  ctx: CanvasRenderingContext2D,
+  footY: number,
+  rx: number,
+  ry: number,
+  marker: PerspectivePoseProjection['groundMarker'],
+  accentColor: string
+): void {
+  if (marker === 'none') return;
+  ctx.save();
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 1.4;
+  ctx.globalAlpha = 0.52;
+  if (marker === 'diamond') {
+    ctx.beginPath();
+    ctx.moveTo(0, footY - ry * 1.15);
+    ctx.lineTo(rx * 1.15, footY);
+    ctx.lineTo(0, footY + ry * 1.15);
+    ctx.lineTo(-rx * 1.15, footY);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (marker === 'hex') {
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3;
+      const px = Math.cos(a) * rx * 1.15;
+      const py = footY + Math.sin(a) * ry * 1.2;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.stroke();
+  } else if (marker === 'thruster') {
+    ctx.fillStyle = accentColor;
+    ctx.beginPath();
+    ctx.moveTo(-rx * 0.45, footY);
+    ctx.lineTo(0, footY + ry * 2.1);
+    ctx.lineTo(rx * 0.45, footY);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.ellipse(0, footY, rx * 1.1, ry * 1.1, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
  * Renders uploaded character avatar onto hero slot:
  * - Lossless exact aspect-preserved graphic when `preserveOriginalGraphics && originalImageDataUrl` is present
+ * - Supports sprite-sheet frame cropping when `imageMovementRig.sheetLayout !== 'single_rig'`
  * - Quantized 12x12 bitmap fallback when stylized pixel mode or still decoding
  */
 export function drawUploadedPixelCrest(
   ctx: CanvasRenderingContext2D,
   size: number,
   customChar: GeneratedCharacterSpec,
-  m: CharacterRenderMetrics
+  m: CharacterRenderMetrics,
+  activeRigFrame?: ImageAnimKeyframeSpec
 ): void {
   if (!customChar.customUploadAvatar) {
     return;
@@ -759,15 +815,47 @@ export function drawUploadedPixelCrest(
   if (customChar.preserveOriginalGraphics && customChar.originalImageDataUrl) {
     const img = getOrLoadUploadedImage(customChar.originalImageDataUrl);
     if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
-      const rawW = customChar.originalWidth || img.naturalWidth || 128;
-      const rawH = customChar.originalHeight || img.naturalHeight || 128;
-      const aspect = Math.max(0.35, Math.min(2.4, rawW / Math.max(1, rawH)));
-      const targetH = size * 1.48;
-      const targetW = targetH * aspect;
-      const footY = size * 0.56;
+      const natW = img.naturalWidth;
+      const natH = img.naturalHeight;
+      const rig = customChar.imageMovementRig;
+      const hasMultiFrames =
+        rig && rig.sheetLayout !== 'single_rig' && rig.cols * rig.rows > 1;
+
       const prevSmooth = ctx.imageSmoothingEnabled;
-      ctx.imageSmoothingEnabled = !(customChar.artStyleId === 'pixel' && rawW <= 64 && rawH <= 64);
-      ctx.drawImage(img, -targetW * 0.5, footY - targetH, targetW, targetH);
+      const footY = size * 0.56;
+      const targetH = size * 1.48;
+
+      if (hasMultiFrames && rig) {
+        const cols = Math.max(1, rig.cols);
+        const rows = Math.max(1, rig.rows);
+        const fIdx = Math.max(0, (activeRigFrame?.sheetFrameIndex ?? 0) % (cols * rows));
+        const col = fIdx % cols;
+        const row = Math.floor(fIdx / cols);
+        const srcCellW = natW / cols;
+        const srcCellH = natH / rows;
+        const aspect = Math.max(0.35, Math.min(2.4, srcCellW / Math.max(1, srcCellH)));
+        const targetW = targetH * aspect;
+        ctx.imageSmoothingEnabled = !(customChar.artStyleId === 'pixel' && srcCellW <= 64 && srcCellH <= 64);
+        ctx.drawImage(
+          img,
+          col * srcCellW,
+          row * srcCellH,
+          srcCellW,
+          srcCellH,
+          -targetW * 0.5,
+          footY - targetH,
+          targetW,
+          targetH
+        );
+      } else {
+        const rawW = customChar.originalWidth || natW || 128;
+        const rawH = customChar.originalHeight || natH || 128;
+        const aspect = Math.max(0.35, Math.min(2.4, rawW / Math.max(1, rawH)));
+        const targetW = targetH * aspect;
+        ctx.imageSmoothingEnabled = !(customChar.artStyleId === 'pixel' && rawW <= 64 && rawH <= 64);
+        ctx.drawImage(img, -targetW * 0.5, footY - targetH, targetW, targetH);
+      }
+
       ctx.imageSmoothingEnabled = prevSmooth;
       return;
     }

@@ -9,7 +9,12 @@ Running `npm run dev` or `npm start` launches Express on port `3000` with Vite m
 | Endpoint | Method | Purpose |
 | :--- | :--- | :--- |
 | `/api/health` | `GET` | Reports server readiness and whether `GEMINI_API_KEY` / GitHub OAuth are configured |
-| `/api/ai/asset-blueprint` | `POST` | Optional Gemini-assisted (`gemini-4-hydrogen`) spec enhancement with offline deterministic fallback |
+| `/api/providers/status` | `GET` | Reports active LLM provider readiness (`Gemini`, `OpenRouter`, `Meta AI`, `LM Studio`) |
+| `/api/providers/complete` | `POST` | Multi-LLM Game Director completion with structured JSON schema validation |
+| `/api/ai/asset-blueprint` | `POST` | Optional Gemini-assisted spec enhancement with offline deterministic fallback |
+| `/api/ai/director` | `POST` | Grounded AI Game Director reference synthesis endpoint |
+| `/api/ai/custom-module` | `POST` | Bounded typed Mungil `.mg` module synthesis & verification endpoint |
+| `/api/production/compile` | `POST` | Server-side `compileGameProductionPackage` & `MBIN2` bytecode compilation endpoint |
 | `/api/auth/github/status` | `GET` | Checks GitHub OAuth session cookie state (`/auth/callback` flow) |
 | `/api/auth/github/url` | `GET` | Generates GitHub OAuth popup authorization URL (`read:user public_repo`) |
 | `/api/auth/github/logout` | `POST` | Clears partitioned HttpOnly GitHub session cookie (anti-CSRF protected) |
@@ -19,7 +24,7 @@ Running `npm run dev` or `npm start` launches Express on port `3000` with Vite m
 | `/api/github/issues` | `POST` | Fetches active issues for bug/feature triage (`GitHubIssueService`) |
 | `/api/github/push` | `POST` | Commits exported scenes, GDD, and metadata to a target GitHub repo via OAuth session or `GITHUB_TOKEN` |
 
-**Security:** Secrets (`GEMINI_API_KEY`, `GITHUB_CLIENT_SECRET`, `GITHUB_TOKEN`) stay strictly in server-side `process.env` (`.env`, never committed or shipped to client bundles). Client code uses partitioned HttpOnly cookies, anti-CSRF headers, and strict path/slug validation.
+**Security (`serverSecurity.ts` & `llmProviders.ts`):** Secrets (`GEMINI_API_KEY`, `GITHUB_CLIENT_SECRET`, `GITHUB_TOKEN`, OpenRouter/Meta keys) stay strictly in server-side `process.env`. Mutating `POST /api/*` routes enforce `Origin`/`Referer` + `X-Requested-With: MungilEngineV7` anti-CSRF checks, sliding-window rate limits, SVG XSS sanitization (`sanitizeSvgMarkup`), repository slug/path traversal guards, bounded OAuth session/nonce stores, strict `try/finally` request timeout cleanup, and IPv4/IPv6 hex SSRF filtering (`::ffff:169.254.*` / `::ffff:a9fe:*` / loopback/private CIDRs) on LM Studio base URLs.
 
 ---
 
@@ -67,3 +72,4 @@ Exportable agent connectors are built-in for 8 AI coding platforms:
 - **GitHub Services Pass:** Integrated `GitHubSyncService` (read + push sync), `GitHubIssueService`, and `GitHubAdoptedBundle`.
 - **Stage-1 Binary Foundation & Unified 4-Screen UI:** Consolidated frontend into `Prompt -> Loading -> Gameplay <-> 3-Generator Editor`, unified LE/F32 I/O, IEEE CRC-32, FNV-1a, zero-alloc RLE/`PAK1`/`MPAK7`, XSS/prototype-pollution Quarantine, and shareable `mungil.asset.metadata.v1` exports.
 - **Multi-Engine Forge & Libraries Pass:** Added `gameForgePipeline.ts` (cross-engine 2D/2.5D/3D reference matching, GDD/HUD/IO/AI/Audio compiler, automatic Itel A70 optimizer), 8 cleanroom scene exporters, shaded natural procedural assets (`gameAtlas.ts` + `artStyles.ts`), and `Pustaka User` / `Pustaka Umum` persistent game libraries.
+- **Cross-Dimension Engine, Animation Rig, IR Optimizer & Security Hardening Pass:** Unified all 6 dimension classes and 10 camera perspectives in `dimensionEngine.ts`, added lossless PNG/SVG/WebP 8-state movement rig synthesis (`synthesizeImageMovementRig`), added Typed Mungil IR optimization (`optimizeTypedIr`), MBIN2 disassembly (`disassembleMbin2ToAsm`), and `JMP` self-loop verification, and hardened all backend `POST` endpoints, SVG sanitizer, GLB bounds, and IPv6 SSRF filters.

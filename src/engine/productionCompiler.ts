@@ -16,7 +16,9 @@ import {
   type Mbin2CompileResult,
   type Mbin2VmRunResult,
   type MungilCapabilityName,
+  type TypedIrOptimizationReport,
 } from './mbin2Compiler.ts';
+import { sanitizeSvgMarkup } from './serverSecurity.ts';
 import { DEFAULT_PROMPT_TRAITS, getBehaviorConfig, getMovementConfig, getSkillConfig } from './traitOptions.ts';
 import type {
   ArtStyleId,
@@ -315,6 +317,8 @@ export interface GameProductionPackage {
     astMaxDepth: number;
     semanticErrors: string[];
     irInstructionCount: number;
+    irOptimization: TypedIrOptimizationReport;
+    disassemblyPreview: string;
     mbin2Version: 2;
     mbin2BytesLength: number;
     mbin2CrcHex: string;
@@ -583,8 +587,9 @@ export function inspectAssetBinaryBytes(bytes: Uint8Array, expectedKind?: 'image
   const head = new TextDecoder().decode(bytes.subarray(0, Math.min(bytes.length, 512))).trimStart();
   if (head.startsWith('<svg') || head.startsWith('<?xml')) {
     const fullText = new TextDecoder().decode(bytes);
-    if (/<script\b|on\w+\s*=/i.test(fullText)) {
-      errors.push('SVG contains forbidden executable script or inline event handler');
+    const svgCheck = sanitizeSvgMarkup(fullText);
+    if (!svgCheck.ok) {
+      errors.push(...svgCheck.rejectedReasons);
     }
     return {
       ok: errors.length === 0 && (!expectedKind || expectedKind === 'image'),
@@ -1408,6 +1413,8 @@ export function compileGameProductionPackage(
       astMaxDepth: mbinResult.ast.maxDepth,
       semanticErrors: mbinResult.semantics.errors,
       irInstructionCount: mbinResult.ir.instructions.length,
+      irOptimization: mbinResult.irOptimization,
+      disassemblyPreview: mbinResult.disassembly.split('\n').slice(0, 12).join('\n'),
       mbin2Version: 2,
       mbin2BytesLength: mbinResult.binary.length,
       mbin2CrcHex: mbinResult.verification.header?.crc32Hex ?? '00000000',

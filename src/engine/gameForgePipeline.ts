@@ -30,7 +30,19 @@ import {
 import { getFantasyVfxPreset } from './mediaProcessors.ts';
 import { SPACE3D_CONSTANTS } from './qolbuSpace3d.ts';
 import { searchTop50EngineReferences } from './top50Engines.ts';
-import { DEFAULT_PROMPT_TRAITS, getBehaviorConfig, getMovementConfig, getSkillConfig } from './traitOptions.ts';
+import {
+  ART_STYLE_SHORT_OPTIONS,
+  BEHAVIOR_STYLE_OPTIONS,
+  CAMERA_PERSPECTIVE_OPTIONS,
+  DEFAULT_PROMPT_TRAITS,
+  GENERATOR_MODEL_OPTIONS,
+  HAIR_STYLE_OPTIONS,
+  MOVEMENT_STYLE_OPTIONS,
+  SKILL_STYLE_OPTIONS,
+  getBehaviorConfig,
+  getMovementConfig,
+  getSkillConfig,
+} from './traitOptions.ts';
 import type {
   ArtStyleId,
   AutoOptimizationReport,
@@ -478,6 +490,8 @@ export function compileGddAndSystemsPlan(
 }
 
 export interface ForgedGamePackage {
+  effectiveTraits: PromptGenerationTraits;
+  variationNote: string;
   specV2: GameSpecV2;
   blueprint: GeneratedGameBlueprintSpec;
   gdd: GeneratedGddPlan;
@@ -759,6 +773,59 @@ export function compileCustomFeaturePrompt(
   };
 }
 
+function pickDifferentOption<T extends { id: string }>(
+  list: readonly T[],
+  currentId: string,
+  rnd: () => number
+): T['id'] {
+  if (list.length <= 1) return currentId;
+  const idx = Math.floor(rnd() * list.length);
+  if (list[idx].id !== currentId) return list[idx].id;
+  const offset = 1 + Math.floor(rnd() * (list.length - 1));
+  return list[(idx + offset) % list.length].id;
+}
+
+/**
+ * Generates genuinely distinct Art Style, Camera Perspective, Character Hair, Movement,
+ * Skill Aura, Enemy Behavior, and Generator Model traits per run even when the prompt text
+ * stays 100% unchanged. Pass `diversify = false` to lock traits to user selections.
+ */
+export function forgeDiversifiedTraits(
+  seed: number,
+  prompt: string,
+  baseTraits: PromptGenerationTraits = DEFAULT_PROMPT_TRAITS,
+  diversify = true
+): PromptGenerationTraits {
+  if (!diversify) return { ...baseTraits };
+  const promptHash = prompt
+    .split('')
+    .reduce((acc, ch) => ((acc * 33) ^ ch.charCodeAt(0)) >>> 0, 5381);
+  const mixedSeed = ((seed * 2654435761) ^ promptHash ^ 0x9e3779b9) >>> 0;
+  const rnd = seededPrng(mixedSeed);
+
+  return {
+    modelId: pickDifferentOption(GENERATOR_MODEL_OPTIONS, baseTraits.modelId, rnd) as PromptGenerationTraits['modelId'],
+    artStyleId: pickDifferentOption(ART_STYLE_SHORT_OPTIONS, baseTraits.artStyleId, rnd) as PromptGenerationTraits['artStyleId'],
+    cameraPerspective: pickDifferentOption(
+      CAMERA_PERSPECTIVE_OPTIONS,
+      baseTraits.cameraPerspective,
+      rnd
+    ) as PromptGenerationTraits['cameraPerspective'],
+    hairStyle: pickDifferentOption(HAIR_STYLE_OPTIONS, baseTraits.hairStyle, rnd) as PromptGenerationTraits['hairStyle'],
+    movementStyle: pickDifferentOption(
+      MOVEMENT_STYLE_OPTIONS,
+      baseTraits.movementStyle,
+      rnd
+    ) as PromptGenerationTraits['movementStyle'],
+    skillStyle: pickDifferentOption(SKILL_STYLE_OPTIONS, baseTraits.skillStyle, rnd) as PromptGenerationTraits['skillStyle'],
+    behaviorStyle: pickDifferentOption(
+      BEHAVIOR_STYLE_OPTIONS,
+      baseTraits.behaviorStyle,
+      rnd
+    ) as PromptGenerationTraits['behaviorStyle'],
+  };
+}
+
 /**
  * End-to-End Prompt -> AI Director Unique Design -> Multi-Engine References ->
  * Procedural 2D/2.5D/3D Assets -> GDD & Systems Plan -> Auto-Optimization -> Complete Playable Game Package.
@@ -766,36 +833,53 @@ export function compileCustomFeaturePrompt(
 export function forgeCompleteGamePackage(
   seed: number,
   prompt: string,
-  traits: PromptGenerationTraits = DEFAULT_PROMPT_TRAITS
+  traits: PromptGenerationTraits = DEFAULT_PROMPT_TRAITS,
+  opts?: { diversifyTraits?: boolean }
 ): ForgedGamePackage {
-  const rnd = seededPrng(seed);
-  const specV2 = parseGamePromptIntentV2(prompt, traits);
-  const rawBlueprint = generateCompleteGameBlueprint(seed, prompt, undefined, traits);
+  const diversify = Boolean(opts?.diversifyTraits);
+  const effectiveTraits = forgeDiversifiedTraits(seed, prompt, traits, diversify);
+  const rnd = seededPrng((seed ^ 0x85ebca6b) >>> 0);
+  const specV2 = parseGamePromptIntentV2(prompt, effectiveTraits);
+  const rawBlueprint = generateCompleteGameBlueprint(seed, prompt, undefined, effectiveTraits);
+
+  // Vary sub-genre expression across runs when diversified so identical prompts explore fresh loops
+  const compatibleGenres =
+    effectiveTraits.cameraPerspective === 'isometric' || effectiveTraits.cameraPerspective === 'hexagonal'
+      ? ['rpg', 'roguelike', 'ai_arena']
+      : effectiveTraits.cameraPerspective === 'fake_3d_raycast' || effectiveTraits.cameraPerspective === 'first_person'
+        ? ['roguelike', 'bullet_hell', 'ai_arena']
+        : effectiveTraits.cameraPerspective === 'third_person'
+          ? ['racing', 'platformer', 'ai_arena']
+          : ['platformer', 'fighter', 'ai_arena', 'bullet_hell', 'rhythm'];
+  const variedGenreId = diversify
+    ? compatibleGenres[Math.floor(rnd() * compatibleGenres.length)]
+    : rawBlueprint.genreId;
 
   // Apply seeded director variation so identical prompts still produce uniquely tuned physics & music!
   const scales: GeneratedTrackSpec['scale'][] = ['pentatonic', 'dorian', 'phrygian'];
   const variedScale = scales[(scales.indexOf(rawBlueprint.bgmTrack?.scale ?? 'pentatonic') + Math.floor(rnd() * 3)) % 3];
-  const variedBpm = Math.max(88, Math.min(172, Math.round((rawBlueprint.bgmTrack?.bpm ?? specV2.bpm) + (rnd() - 0.5) * 26)));
-  const bgmTrack = generateMusicTrack(seed ^ 0x517cc1b7, variedScale, variedBpm, traits.modelId, specV2.mood);
+  const variedBpm = Math.max(88, Math.min(172, Math.round((rawBlueprint.bgmTrack?.bpm ?? specV2.bpm) + (rnd() - 0.5) * 32)));
+  const bgmTrack = generateMusicTrack(seed ^ 0x517cc1b7, variedScale, variedBpm, effectiveTraits.modelId, specV2.mood);
 
   const twist = FUN_TWISTS[Math.floor(rnd() * FUN_TWISTS.length)];
   const variedBlueprint: GeneratedGameBlueprintSpec = {
     ...rawBlueprint,
+    genreId: variedGenreId,
     speedMul: Number(Math.max(0.75, Math.min(1.65, rawBlueprint.speedMul + twist.speedDelta)).toFixed(2)),
     gravityMul: Number(Math.max(0, Math.min(1.5, rawBlueprint.gravityMul + twist.gravDelta)).toFixed(2)),
     bgmTrack,
   };
 
-  const { optimizedBlueprint, report } = optimizeGeneratedGameBundle(variedBlueprint, traits.artStyleId);
-  const directorPlan = generateUniqueDirectorPlan(seed, prompt, traits, optimizedBlueprint, specV2);
+  const { optimizedBlueprint, report } = optimizeGeneratedGameBundle(variedBlueprint, effectiveTraits.artStyleId);
+  const directorPlan = generateUniqueDirectorPlan(seed, prompt, effectiveTraits, optimizedBlueprint, specV2);
 
-  // Give each run its unique creative title while preserving clean prompt fallback when prompt already short
   const finalBlueprint: GeneratedGameBlueprintSpec = {
     ...optimizedBlueprint,
     title: directorPlan.uniqueTitle,
+    traits: effectiveTraits,
   };
 
-  const gdd = compileGddAndSystemsPlan(prompt, traits, finalBlueprint, report);
+  const gdd = compileGddAndSystemsPlan(prompt, effectiveTraits, finalBlueprint, report);
   gdd.audioSpec.dubbingVoice = directorPlan.dubbingRequired
     ? `Conditional Dubbing Active (${directorPlan.dubbingLines.length} cues)`
     : 'Skipped (Fast SFX & BGM Mode)';
@@ -804,28 +888,35 @@ export function forgeCompleteGamePackage(
     finalBlueprint.seed,
     gdd.primaryDimension === '2D' ? '2D' : '3D-Stack',
     undefined,
-    traits,
+    effectiveTraits,
     `${prompt} ${directorPlan.uniqueTitle}`
   );
+
+  const weatherPool: WeatherKind[] = ['Cerah', 'Hujan', 'Salju'];
   const weatherKind: WeatherKind =
-    specV2.weather === 'Hujan' || specV2.weather === 'Salju' ? specV2.weather : 'Cerah';
+    diversify
+      ? weatherPool[Math.floor(rnd() * weatherPool.length)]
+      : specV2.weather === 'Hujan' || specV2.weather === 'Salju'
+        ? specV2.weather
+        : 'Cerah';
+
   const sceneAsset = generateSceneBackdropAsset(
     finalBlueprint.seed,
     prompt,
-    traits.artStyleId,
-    traits.cameraPerspective,
-    traits.modelId,
+    effectiveTraits.artStyleId,
+    effectiveTraits.cameraPerspective,
+    effectiveTraits.modelId,
     weatherKind
   );
   const uiAsset = generateUiScreenAsset(
     finalBlueprint.seed,
     prompt,
-    traits.artStyleId,
-    traits.modelId
+    effectiveTraits.artStyleId,
+    effectiveTraits.modelId
   );
   const cutscene = generateCutsceneSpec(finalBlueprint.seed, weatherKind, {
     renderDimension: gdd.primaryDimension === '2D' ? '2D' : '3D',
-    artStyleId: traits.artStyleId,
+    artStyleId: effectiveTraits.artStyleId,
     fps: 30,
     cameraMotion: gdd.primaryDimension === '3D' ? 'orbit' : 'pan',
   });
@@ -833,31 +924,34 @@ export function forgeCompleteGamePackage(
   const coverAsset = generateGameCoverAsset(
     finalBlueprint.seed,
     prompt,
-    traits.artStyleId,
-    traits,
+    effectiveTraits.artStyleId,
+    effectiveTraits,
     hero,
     directorPlan.uniqueTitle,
     finalBlueprint.genreId
   );
 
-  const matchedFree = matchFreeAssetsForPrompt(prompt, traits);
-  const propArch = matchedFree.find((a) => a.archetype !== 'character')?.archetype ?? 'crystal';
+  const matchedFree = matchFreeAssetsForPrompt(prompt, effectiveTraits);
+  const propPool: GeneratedMesh3DSpec['archetype'][] = ['crystal', 'citadel', 'prop', 'vehicle'];
+  const propArch: GeneratedMesh3DSpec['archetype'] = diversify
+    ? propPool[Math.floor(rnd() * propPool.length)]
+    : (matchedFree.find((a) => a.archetype !== 'character')?.archetype ?? 'crystal');
   const propMesh = generateMesh3DFromPrompt(
     finalBlueprint.seed,
-    `${prompt} ${propArch}`,
+    `${prompt} ${propArch} ${directorPlan.uniqueTitle}`,
     propArch,
     'gh_tripo_sr',
     false
   );
 
-  const sfxPack = generateSfxPack(finalBlueprint.seed, traits.skillStyle, traits.movementStyle);
-  const moveCfg = getMovementConfig(traits.movementStyle);
+  const sfxPack = generateSfxPack(finalBlueprint.seed, effectiveTraits.skillStyle, effectiveTraits.movementStyle);
+  const moveCfg = getMovementConfig(effectiveTraits.movementStyle);
   const rawFsm = generateStateMachineSpec(finalBlueprint.seed, 'movement', `${directorPlan.uniqueTitle} FSM`);
   const movementFsm: GeneratedStateMachineSpec = {
     ...rawFsm,
-    states: rawFsm.states.map((st) => ({
+    states: rawFsm.states.map((st, idx) => ({
       ...st,
-      speedMul: Number((st.speedMul * moveCfg.speedMult).toFixed(2)),
+      speedMul: Number((st.speedMul * moveCfg.speedMult * (0.94 + ((seed + idx) % 5) * 0.03)).toFixed(2)),
     })),
   };
 
@@ -870,7 +964,9 @@ export function forgeCompleteGamePackage(
   const cartridgeAsm = disassembleMgc2ToAsm(cartridgeBytes);
 
   return {
-    specV2: { ...specV2, title: directorPlan.uniqueTitle, heroName: hero.name, bpm: variedBpm },
+    effectiveTraits,
+    variationNote: `${effectiveTraits.artStyleId.toUpperCase()} · ${effectiveTraits.cameraPerspective} · ${finalBlueprint.genreId} · ${propArch} 3D · ${variedScale.toUpperCase()} ${variedBpm}BPM`,
+    specV2: { ...specV2, title: directorPlan.uniqueTitle, heroName: hero.name, bpm: variedBpm, weather: weatherKind, traits: effectiveTraits },
     blueprint: finalBlueprint,
     gdd,
     optimization: report,

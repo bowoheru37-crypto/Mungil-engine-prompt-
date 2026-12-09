@@ -23,7 +23,7 @@ npm install
 npm run dev                             # Express + Vite dev server at http://localhost:3000
 npm run lint                            # TypeScript strict verification (tsc --noEmit)
 npm run build                           # Production Vite + PWA bundle (dist/)
-npx tsx --test src/game/rules.test.ts   # Run deterministic engine & binary unit test suite
+npx tsx --test src/game/*.test.ts          # Run all unit test suites (rules, production/MBIN2, dimension/animation)
 ```
 
 *(Optional)* Configure `.env` (from `.env.example`) for server-side Gemini blueprint enhancement (`GEMINI_API_KEY`) or GitHub OAuth (`GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`). Without any external keys, all generators, binary codecs, and gameplay systems execute deterministically offline.
@@ -49,7 +49,10 @@ src/components/
   └── PWAInstallButton.tsx            Installable PWA prompt control
 src/engine/
   ├── binaryFoundation.ts             LE/F32 I/O, CRC-32, FNV-1a, xorshift32, RLE, PAK1, IndexedImage, Quarantine & Metadata v1
-  ├── bytecode.ts                     16-bit Bytecode VM (Int32Array registers), MungilE 1-line API, MPAK7 packer
+  ├── bytecode.ts                     Legacy 16-bit Bytecode VM (Int32Array registers), MungilE 1-line API, MPAK7 packer
+  ├── mbin2Compiler.ts                Typed Mungil Language (.mg -> AST -> Typed IR -> optimizeTypedIr -> MBIN2 v2 -> Disassembler -> Sandboxed Register VM)
+  ├── productionCompiler.ts           GameProductionPackage compiler, SHA-256 provenance, asset byte inspection & diagnostic builder
+  ├── dimensionEngine.ts              Unified 6-Dimension / 10-Perspective shared pose & camera engine (2D, 2.5D, Fake 3D, Pseudo 3D, Lightweight 3D, 3D)
   ├── ecs.ts                          Zero-GC SoAWorld (1024 slots) & ParticlePool ring buffer
   ├── engineCore.ts                   Table-driven 8-state FSM, 2-bone damped spring, validateMoveBounds
   ├── qolbuCore.ts                    9 Larangan Mutlak, DoubleBufferedTransforms, 10 Perspective Connectors, 8-stage audit
@@ -57,19 +60,22 @@ src/engine/
   ├── proceduralPipeline.ts           Static TypedArray Terrain, Level & Mobile UI Layout generators
   ├── gameForgePipeline.ts            Cross-engine 2D/2.5D/3D reference matcher, GDD/HUD/IO/AI compiler & Itel A70 optimizer
   ├── gameAtlas.ts                    2px-padded <=1024px sprite atlas baker & PAK1 RLE compressor
-  ├── characterParts.ts               Modular cloak, hair, helm & weapon layers for zero-GC rendering
+  ├── characterParts.ts               Modular cloak, hair, helm, perspective ground markers & lossless sprite-sheet crest renderer
   ├── generators.ts                   Deterministic Character, BGM, SFX, Scene, UI, 3D Mesh & Movie synthesizers
-  ├── imageToAsset.ts                 RGBA corner BG keying, 2x2 Bayer dithering, 12-style quantization, 3D extrusion
+  ├── imageToAsset.ts                 Lossless PNG/SVG/WebP preservation, 8-state movement rig synthesizer (6 models, 6 patterns, 5 layouts) & 3D extrusion
   ├── batchProcessor.ts               AI heuristic texture resizer & OBJ->Itel A70 low-poly converter
   ├── gameSimulation.ts               14 playable genre kernels + 3-Chapter Bowo campaign
   ├── storage.ts                      FNV-1a checksummed local saves, v6.1->v7.0.0 migration, User & Public Game Libraries
+  ├── serverSecurity.ts               CSRF Origin/Referer & X-Requested-With checks, SVG sanitizer, repo slug/path guards & rate limiters
+  ├── llmProviders.ts                 Multi-LLM router (Gemini, OpenRouter, Meta AI, LM Studio TS with IPv4/IPv6 SSRF protection)
+  ├── mediaProcessors.ts              PNG/WebP/SVG, OGG/MP3/WAV, MP4/AVI & GLB/GLTF/STL/PLY/OBJ byte inspectors & parsers
   ├── githubConnectors.ts             Curated OSS pattern catalog across 8 engine ecosystems (Unity/Unreal/MUGEN/RPGMaker/GDevelop/Cocos/Godot/PlayCanvas)
   ├── githubSyncService.ts            GitHub repo read/push sync, GitHubAdoptedBundle & 8-engine cleanroom scene exporters
   ├── githubIssueService.ts           Active issue fetcher, bug/feature classifier & triage tracker
   ├── agentSkills.ts                  Multi-LLM skill & MCP/OpenAPI exporters (8 platforms)
   ├── aiMcpAgent.ts                   15Hz Luma Co-Op / Autopilot + MCP tool router
   ├── audio.ts                        Zero-KB 3-channel Web Audio tracker + 16-ch SFX + BGM ducking
-  ├── artStyles.ts                    12 Procedural Art Styles, shaded terrain/prop drawers & 25-check build validator
+  ├── artStyles.ts                    12 Procedural Art Styles, perspective-aware pose projection & 25-check build validator
   ├── assetManager.ts                 LRU biome asset cache (2MB Eco / 4MB Standard)
   ├── culling.ts                      Screen-space AABB/Circle/Point culling
   ├── deviceProfiler.ts               Hardware tier detection & EMA dynamic resolution scaler
@@ -77,6 +83,10 @@ src/engine/
   ├── sceneHierarchy.ts               Parent/child Container transform propagation & Physics presets
   └── traitOptions.ts / catalogs.ts / i18n.ts / types.ts
 ```
+
+### Repository & Build Status
+- Standalone local TypeScript workspace (no `.git` remote or open PR queue in container).
+- Verified via `npx tsx --test src/game/*.test.ts`, strict `npm run lint`, and `npm run build`.
 
 ---
 

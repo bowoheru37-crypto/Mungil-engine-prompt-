@@ -11,11 +11,18 @@ import { hashPromptSeed } from './proceduralPipeline.ts';
 import { SPACE3D_CONSTANTS } from './qolbuSpace3d.ts';
 import type {
   ArtStyleId,
+  CharacterAnimState,
   GeneratedCharacterSpec,
   GeneratedImageSpriteSpec,
   GeneratedMesh3DSpec,
+  ImageAnimKeyframeSpec,
+  ImageAnimPatternId,
+  ImageModelKind,
+  ImageMovementRigSpec,
+  ImageSpriteSheetLayout,
   ImageUploadAnalysisSpec,
   Mesh3DTriangle,
+  PerspectiveConnectorId,
   Vec3Tuple,
 } from './types.ts';
 
@@ -280,10 +287,277 @@ export function imageAnalysisToSpriteSpec(analysis: ImageUploadAnalysisSpec): Ge
   };
 }
 
+const ALL_ANIM_STATES: CharacterAnimState[] = [
+  'idle',
+  'walk',
+  'jump',
+  'fall',
+  'attack',
+  'dash',
+  'hurt',
+  'ko',
+];
+
+const MODEL_BIOMECH: Record<
+  ImageModelKind,
+  { bobAmp: number; strideAmp: number; tiltAmp: number; squashBias: number; stiffness: number }
+> = {
+  biped_hero: { bobAmp: 0.045, strideAmp: 1.0, tiltAmp: 0.08, squashBias: 0.08, stiffness: 1.0 },
+  chibi_mascot: { bobAmp: 0.075, strideAmp: 1.15, tiltAmp: 0.14, squashBias: 0.16, stiffness: 0.9 },
+  mecha_walker: { bobAmp: 0.03, strideAmp: 0.85, tiltAmp: 0.04, squashBias: 0.03, stiffness: 1.35 },
+  floating_spirit: { bobAmp: 0.095, strideAmp: 0.7, tiltAmp: 0.12, squashBias: 0.06, stiffness: 0.75 },
+  boss_colossus: { bobAmp: 0.035, strideAmp: 0.9, tiltAmp: 0.06, squashBias: 0.11, stiffness: 1.45 },
+  prop_relic: { bobAmp: 0.05, strideAmp: 0.4, tiltAmp: 0.05, squashBias: 0.05, stiffness: 1.1 },
+};
+
+const SHEET_LAYOUT_DIMS: Record<ImageSpriteSheetLayout, { cols: number; rows: number }> = {
+  single_rig: { cols: 1, rows: 1 },
+  strip_h: { cols: 4, rows: 1 },
+  strip_v: { cols: 1, rows: 4 },
+  grid_2x2: { cols: 2, rows: 2 },
+  grid_4x2: { cols: 4, rows: 2 },
+};
+
+export function inferImageSourceFormat(
+  dataUrlOrFilename?: string
+): 'png' | 'svg' | 'webp' | 'procedural' {
+  if (!dataUrlOrFilename) return 'procedural';
+  const low = dataUrlOrFilename.toLowerCase();
+  if (low.includes('image/svg') || low.endsWith('.svg')) return 'svg';
+  if (low.includes('image/webp') || low.endsWith('.webp')) return 'webp';
+  if (low.includes('image/png') || low.endsWith('.png') || low.startsWith('data:image/')) return 'png';
+  return 'procedural';
+}
+
+export function synthesizeImageMovementRig(
+  source: ImageUploadAnalysisSpec | GeneratedImageSpriteSpec,
+  opts?: {
+    modelKind?: ImageModelKind;
+    pattern?: ImageAnimPatternId;
+    sheetLayout?: ImageSpriteSheetLayout;
+    sheetCols?: number;
+    sheetRows?: number;
+    fps?: number;
+    sourceFormat?: 'png' | 'svg' | 'webp' | 'procedural';
+    preserveOriginalGraphics?: boolean;
+    defaultPerspective?: PerspectiveConnectorId;
+  }
+): ImageMovementRigSpec {
+  const modelKind = opts?.modelKind ?? 'biped_hero';
+  const pattern = opts?.pattern ?? 'squash_bounce';
+  const sheetLayout = opts?.sheetLayout ?? 'single_rig';
+  const dims = SHEET_LAYOUT_DIMS[sheetLayout] ?? { cols: 1, rows: 1 };
+  const cols = Math.max(1, Math.min(8, opts?.sheetCols ?? dims.cols));
+  const rows = Math.max(1, Math.min(8, opts?.sheetRows ?? dims.rows));
+  const frameCount = Math.max(1, cols * rows);
+  const mech = MODEL_BIOMECH[modelKind];
+
+  const isAnalysis = 'resolution' in source;
+  const srcUrl = isAnalysis ? source.originalImageDataUrl : undefined;
+  const sourceFormat =
+    opts?.sourceFormat ?? inferImageSourceFormat(srcUrl ?? source.title);
+  const preserveOriginalGraphics =
+    opts?.preserveOriginalGraphics ?? (isAnalysis ? Boolean(source.originalImageDataUrl) : false);
+  const fps = Math.max(4, Math.min(24, opts?.fps ?? (pattern === 'pixel_step' ? 8 : 12)));
+
+  const buildCycle = (state: CharacterAnimState): ImageAnimKeyframeSpec[] => {
+    const frames: ImageAnimKeyframeSpec[] = [];
+    const totalK = 4;
+    for (let k = 0; k < totalK; k++) {
+      const phase = (k / totalK) * Math.PI * 2;
+      const sin = Math.sin(phase);
+      const cos = Math.cos(phase);
+      const sheetFrameIndex = frameCount > 1 ? k % frameCount : 0;
+
+      let offsetX = 0;
+      let offsetY = 0;
+      let scaleX = 1;
+      let scaleY = 1;
+      let tiltRad = 0;
+      let skewX = 0;
+      let stridePhase = sin * mech.strideAmp;
+      let auraPulse = 0.5 + 0.5 * sin;
+
+      if (state === 'idle') {
+        if (pattern === 'hover_float' || modelKind === 'floating_spirit') {
+          offsetY = sin * mech.bobAmp * 1.4;
+          scaleX = 1 + cos * mech.squashBias * 0.35;
+          scaleY = 1 - cos * mech.squashBias * 0.35;
+        } else if (pattern === 'pixel_step') {
+          offsetY = k % 2 === 0 ? 0 : -mech.bobAmp * 0.7;
+          scaleY = k % 2 === 0 ? 1 : 0.96;
+        } else {
+          offsetY = sin * mech.bobAmp * 0.55;
+          scaleX = 1 + sin * mech.squashBias * 0.45;
+          scaleY = 1 - sin * mech.squashBias * 0.45;
+        }
+        tiltRad = sin * mech.tiltAmp * 0.25;
+      } else if (state === 'walk') {
+        const bounce = Math.abs(sin);
+        offsetY = -bounce * mech.bobAmp * 1.9;
+        offsetX = cos * 0.03 * mech.strideAmp;
+        if (pattern === 'squash_bounce') {
+          scaleX = 1 + (0.5 - bounce) * mech.squashBias;
+          scaleY = 1 - (0.5 - bounce) * mech.squashBias;
+        } else if (pattern === 'skeletal_swing') {
+          tiltRad = cos * mech.tiltAmp * 1.3;
+          skewX = sin * 0.08;
+        } else if (pattern === 'pixel_step') {
+          offsetY = k % 2 === 1 ? -mech.bobAmp * 1.6 : 0;
+          tiltRad = k % 2 === 1 ? mech.tiltAmp * 0.6 : -mech.tiltAmp * 0.4;
+        } else if (pattern === 'hover_float') {
+          tiltRad = 0.12 + sin * 0.04;
+          skewX = -0.1;
+          offsetY = sin * mech.bobAmp * 1.3;
+        } else if (pattern === 'afterimage_dash') {
+          skewX = -0.14;
+          tiltRad = 0.09;
+        }
+      } else if (state === 'jump') {
+        offsetY = -0.1 - k * 0.02;
+        scaleX = 1 - mech.squashBias * 0.75;
+        scaleY = 1 + mech.squashBias * 0.9;
+        tiltRad = -0.06 * mech.tiltAmp * 6;
+      } else if (state === 'fall') {
+        offsetY = 0.05 + sin * 0.025;
+        scaleX = 1 + mech.squashBias * 0.55;
+        scaleY = 1 - mech.squashBias * 0.45;
+        tiltRad = 0.05 * mech.tiltAmp * 6;
+      } else if (state === 'attack') {
+        const thrust = k === 1 || k === 2 ? 1 : -0.35;
+        offsetX = thrust * 0.14;
+        skewX = -thrust * 0.22;
+        tiltRad = thrust * mech.tiltAmp * 2.2;
+        scaleX = k === 1 ? 1.09 : 1;
+        scaleY = k === 1 ? 0.94 : 1;
+        auraPulse = k === 1 ? 1 : 0.4;
+      } else if (state === 'dash') {
+        offsetX = 0.16;
+        offsetY = -0.03 * Math.abs(sin);
+        skewX = pattern === 'afterimage_dash' ? -0.32 : -0.24;
+        scaleX = 1.12;
+        scaleY = 0.9;
+        tiltRad = 0.16;
+        auraPulse = 1;
+      } else if (state === 'hurt') {
+        offsetX = -0.1 + sin * 0.05;
+        tiltRad = -0.22;
+        scaleX = 0.92;
+        scaleY = 1.06;
+      } else if (state === 'ko') {
+        offsetY = 0.18;
+        tiltRad = 1.38;
+        scaleX = 0.96;
+        scaleY = 0.96;
+        stridePhase = 0;
+        auraPulse = 0.1;
+      }
+
+      frames.push({
+        offsetX: Number(offsetX.toFixed(4)),
+        offsetY: Number(offsetY.toFixed(4)),
+        scaleX: Number(scaleX.toFixed(4)),
+        scaleY: Number(scaleY.toFixed(4)),
+        tiltRad: Number(tiltRad.toFixed(4)),
+        skewX: Number(skewX.toFixed(4)),
+        stridePhase: Number(stridePhase.toFixed(4)),
+        auraPulse: Number(auraPulse.toFixed(4)),
+        sheetFrameIndex,
+      });
+    }
+    return frames;
+  };
+
+  const states = {} as Record<CharacterAnimState, ImageAnimKeyframeSpec[]>;
+  for (const st of ALL_ANIM_STATES) {
+    states[st] = buildCycle(st);
+  }
+
+  return {
+    seed: source.seed,
+    sourceTitle: source.title,
+    sourceFormat,
+    preserveOriginalGraphics,
+    modelKind,
+    pattern,
+    sheetLayout,
+    frameCount,
+    cols,
+    rows,
+    fps,
+    defaultPerspective: opts?.defaultPerspective ?? '2_5d_parallax',
+    states,
+  };
+}
+
+/**
+ * Evaluates a continuous/interpolated frame from an ImageMovementRigSpec in-place (Zero-GC).
+ */
+export function evaluateImagePoseFrame(
+  rig: ImageMovementRigSpec,
+  pose: CharacterAnimState,
+  timeSec: number,
+  out: ImageAnimKeyframeSpec = {
+    offsetX: 0,
+    offsetY: 0,
+    scaleX: 1,
+    scaleY: 1,
+    tiltRad: 0,
+    skewX: 0,
+    stridePhase: 0,
+    auraPulse: 0.5,
+    sheetFrameIndex: 0,
+  }
+): ImageAnimKeyframeSpec {
+  const frames = rig.states[pose] ?? rig.states.idle;
+  const len = frames.length;
+  if (!frames || len === 0) return out;
+  if (len === 1) {
+    const f = frames[0];
+    out.offsetX = f.offsetX;
+    out.offsetY = f.offsetY;
+    out.scaleX = f.scaleX;
+    out.scaleY = f.scaleY;
+    out.tiltRad = f.tiltRad;
+    out.skewX = f.skewX;
+    out.stridePhase = f.stridePhase;
+    out.auraPulse = f.auraPulse;
+    out.sheetFrameIndex = f.sheetFrameIndex;
+    return out;
+  }
+
+  const speedScale = rig.fps / 6;
+  const fPos = (((Math.max(0, timeSec) * speedScale) % len) + len) % len;
+  const i0 = Math.floor(fPos) % len;
+  const i1 = (i0 + 1) % len;
+  const alpha = rig.pattern === 'pixel_step' ? 0 : fPos - Math.floor(fPos);
+  const a = frames[i0];
+  const b = frames[i1];
+
+  out.offsetX = a.offsetX + (b.offsetX - a.offsetX) * alpha;
+  out.offsetY = a.offsetY + (b.offsetY - a.offsetY) * alpha;
+  out.scaleX = a.scaleX + (b.scaleX - a.scaleX) * alpha;
+  out.scaleY = a.scaleY + (b.scaleY - a.scaleY) * alpha;
+  out.tiltRad = a.tiltRad + (b.tiltRad - a.tiltRad) * alpha;
+  out.skewX = a.skewX + (b.skewX - a.skewX) * alpha;
+  out.stridePhase = a.stridePhase + (b.stridePhase - a.stridePhase) * alpha;
+  out.auraPulse = a.auraPulse + (b.auraPulse - a.auraPulse) * alpha;
+  out.sheetFrameIndex = a.sheetFrameIndex;
+  return out;
+}
+
 export function imageAnalysisToCharacterSpec(
   analysis: ImageUploadAnalysisSpec,
   dimension: '2D' | '3D-Stack' = '3D-Stack',
-  opts?: { preserveOriginalGraphics?: boolean }
+  opts?: {
+    preserveOriginalGraphics?: boolean;
+    modelKind?: ImageModelKind;
+    pattern?: ImageAnimPatternId;
+    sheetLayout?: ImageSpriteSheetLayout;
+    sheetCols?: number;
+    sheetRows?: number;
+    cameraPerspective?: PerspectiveConnectorId;
+  }
 ): GeneratedCharacterSpec {
   const grid12: number[][] = Array.from({ length: 12 }, (_, r) =>
     Array.from({ length: 12 }, (__, c) => {
@@ -297,6 +571,15 @@ export function imageAnalysisToCharacterSpec(
   const idx = Math.abs(analysis.seed) % archetypes.length;
   const preserveOriginal =
     (opts?.preserveOriginalGraphics ?? true) && Boolean(analysis.originalImageDataUrl);
+  const imageMovementRig = synthesizeImageMovementRig(analysis, {
+    modelKind: opts?.modelKind,
+    pattern: opts?.pattern,
+    sheetLayout: opts?.sheetLayout,
+    sheetCols: opts?.sheetCols,
+    sheetRows: opts?.sheetRows,
+    preserveOriginalGraphics: preserveOriginal,
+    defaultPerspective: opts?.cameraPerspective,
+  });
   return {
     seed: analysis.seed,
     name: analysis.title,
@@ -320,8 +603,9 @@ export function imageAnalysisToCharacterSpec(
     originalImageDataUrl: preserveOriginal ? analysis.originalImageDataUrl : undefined,
     originalWidth: analysis.originalWidth,
     originalHeight: analysis.originalHeight,
+    imageMovementRig,
     silhouetteTag: preserveOriginal
-      ? `Original Graphic (${analysis.originalWidth ?? analysis.resolution}x${analysis.originalHeight ?? analysis.resolution})`
+      ? `Original Graphic (${analysis.originalWidth ?? analysis.resolution}x${analysis.originalHeight ?? analysis.resolution} · ${imageMovementRig.pattern})`
       : `Upload ${analysis.resolution}x${analysis.resolution} (${analysis.styleId})`,
   };
 }

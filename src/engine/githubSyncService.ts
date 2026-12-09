@@ -294,7 +294,7 @@ export class GitHubSyncService {
         const resp = await fetch('/api/github/contents', {
           method: 'POST',
           credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'MungilEngineV7' },
           body: JSON.stringify({ repo: cleanRepo, path: cleanPath, ref }),
         });
         if (resp.ok) {
@@ -347,7 +347,7 @@ export class GitHubSyncService {
       const resp = await fetch('/api/github/file', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'MungilEngineV7' },
         body: JSON.stringify({ repo: repo.trim(), path: filePath.trim() }),
       });
       const json = (await resp.json()) as { ok?: boolean; content?: string; truncated?: boolean; error?: string };

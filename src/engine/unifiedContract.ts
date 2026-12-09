@@ -7,7 +7,7 @@ import {
   writeU16LE,
   writeU32LE,
 } from './binaryFoundation';
-import type { ArtStyleId, PhysicsMode, RenderMode } from './types';
+import type { ArtStyleId, PerspectiveConnectorId, PhysicsMode, RenderMode } from './types';
 
 export interface GameProjectContractSpec {
   version: 1;
@@ -20,6 +20,7 @@ export interface GameProjectContractSpec {
   activeLevel: 1 | 2 | 3;
   speedMul: number;
   gravityMul: number;
+  connectorId?: PerspectiveConnectorId;
 }
 
 export interface PackedMesh3DRecord {
@@ -73,6 +74,7 @@ export function encodeMgb3Contract(spec: GameProjectContractSpec): Uint8Array {
     activeLevel: spec.activeLevel === 2 || spec.activeLevel === 3 ? spec.activeLevel : 1,
     speedMul: Math.max(0.4, Math.min(2.2, Number.isFinite(spec.speedMul) ? spec.speedMul : 1)),
     gravityMul: Math.max(0.3, Math.min(2.2, Number.isFinite(spec.gravityMul) ? spec.gravityMul : 1)),
+    ...(spec.connectorId ? { connectorId: spec.connectorId } : {}),
   };
   const payload = new TextEncoder().encode(JSON.stringify(sanitized));
   const crc = crc32Bytes(payload, 0, payload.length);

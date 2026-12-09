@@ -203,6 +203,68 @@ export function isStrictOriginAllowed(originHeader: string | undefined, allowedO
 }
 
 /**
+ * Validates Origin/Referer against allowedOrigins without allowing X-Requested-With
+ * to bypass an explicitly forged or foreign Origin/Referer header.
+ */
+export function isRequestOriginAllowedOrCsrf(opts: {
+  originHeader?: string;
+  refererHeader?: string;
+  requestedWithHeader?: string;
+  allowedOrigins: Set<string>;
+  requireExplicitForCookies?: boolean;
+}): boolean {
+  const originRaw = opts.originHeader?.trim();
+  if (originRaw) {
+    return isStrictOriginAllowed(originRaw, opts.allowedOrigins);
+  }
+
+  const refererRaw = opts.refererHeader?.trim();
+  if (refererRaw) {
+    const refOrigin = normalizeOrigin(refererRaw);
+    return Boolean(refOrigin && opts.allowedOrigins.has(refOrigin));
+  }
+
+  const hasReqHeader = Boolean(opts.requestedWithHeader && opts.requestedWithHeader.trim().length > 0);
+  if (opts.requireExplicitForCookies) {
+    return hasReqHeader;
+  }
+  return true;
+}
+
+export interface SvgSanitizeResult {
+  ok: boolean;
+  sanitizedSvg: string;
+  rejectedReasons: string[];
+}
+
+/**
+ * Shared strict SVG safety sanitizer/validator used across both upload analysis
+ * and production artifact inspection gates.
+ */
+export function sanitizeSvgMarkup(rawSvg: string): SvgSanitizeResult {
+  const text = (rawSvg ?? '').trim();
+  if (!text) {
+    return { ok: false, sanitizedSvg: '', rejectedReasons: ['Empty SVG payload.'] };
+  }
+  const rejectedReasons: string[] = [];
+  if (/<script\b/i.test(text)) rejectedReasons.push('SVG contains forbidden <script> element');
+  if (/<foreignObject\b/i.test(text)) rejectedReasons.push('SVG contains forbidden <foreignObject> element');
+  if (/<(?:iframe|embed|object|applet)\b/i.test(text)) rejectedReasons.push('SVG contains forbidden embedded active element');
+  if (/\bon[a-z]+\s*=/i.test(text)) rejectedReasons.push('SVG contains forbidden inline event handler attribute');
+  if (/(?:javascript|vbscript)\s*:/i.test(text)) rejectedReasons.push('SVG contains forbidden script URI scheme');
+  if (/data\s*:\s*text\/html/i.test(text)) rejectedReasons.push('SVG contains forbidden data:text/html payload');
+  if (/<use\b[^>]*\b(?:xlink:)?href\s*=\s*["']\s*(?:https?:|\/\/|javascript:|vbscript:|data:text)/i.test(text)) {
+    rejectedReasons.push('SVG contains forbidden external/active <use href> reference');
+  }
+
+  return {
+    ok: rejectedReasons.length === 0,
+    sanitizedSvg: rejectedReasons.length === 0 ? text : '',
+    rejectedReasons,
+  };
+}
+
+/**
  * Safely serialize JSON strings embedded inside HTML <script> tags to prevent </script> breakout.
  */
 export function safeInlineScriptJson(value: unknown): string {

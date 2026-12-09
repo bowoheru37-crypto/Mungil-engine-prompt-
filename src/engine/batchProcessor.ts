@@ -444,7 +444,7 @@ export async function runStudioBatchOptimization(
     try {
       const resp = await fetch('/api/ai/asset-blueprint', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'MungilEngineV7' },
         body: JSON.stringify({
           kind: 'mesh3d',
           prompt: `Batch optimize ${items.length} assets (${Math.round(totalOptimizedBytes / 1024)} KB total) for Itel A70`,

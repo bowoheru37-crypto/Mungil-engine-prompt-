@@ -141,7 +141,7 @@ export function EditorManualWizard({
     try {
       const resp = await fetch('/api/ai/custom-module', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'MungilEngineV7' },
         body: JSON.stringify({ requestText: clean, artStyleId: traits.artStyleId }),
         signal: controller.signal,
       });

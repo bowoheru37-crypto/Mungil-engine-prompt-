@@ -99,6 +99,7 @@ export default function App() {
     'Anime guardian heroine dashing across floating dawn ruins with arcane blade combos and bright heroic synth music'
   );
   const [traits, setTraits] = useState<PromptGenerationTraits>(DEFAULT_PROMPT_TRAITS);
+  const [autoDiversify, setAutoDiversify] = useState<boolean>(true);
   const [activeEditorGen, setActiveEditorGen] = useState<EditorGeneratorTab>('image');
 
   const [customCharacter, setCustomCharacter] = useState<GeneratedCharacterSpec | null>(null);
@@ -331,9 +332,14 @@ export default function App() {
 
     const seed =
       Math.abs(((Date.now() * 2654435761) ^ Math.floor(Math.random() * 0xffffffff)) % 99999) + 101;
-    const forged = forgeCompleteGamePackage(seed, promptText, traits);
+    const forged = forgeCompleteGamePackage(seed, promptText, traits, { diversifyTraits: autoDiversify });
+    const nextTraits = forged.effectiveTraits;
     const bp = forged.blueprint;
     const boot = executeMgc2Cartridge(forged.cartridgeBytes);
+
+    if (autoDiversify) {
+      applyTraitsChange(nextTraits);
+    }
 
     setActiveBlueprint(bp);
     setActiveGdd(forged.gdd);
@@ -355,7 +361,7 @@ export default function App() {
     // Keep exact user-uploaded character lossless if equipped; otherwise equip the forged hero
     const activeHero =
       customCharacter?.customUploadAvatar && customCharacter?.preserveOriginalGraphics
-        ? { ...customCharacter, hairStyle: traits.hairStyle, skillStyle: traits.skillStyle }
+        ? { ...customCharacter, hairStyle: nextTraits.hairStyle, skillStyle: nextTraits.skillStyle }
         : forged.hero;
     setCustomCharacter(activeHero);
     setCustomCover(forged.coverAsset);
@@ -370,7 +376,7 @@ export default function App() {
     });
 
     const track: GeneratedTrackSpec =
-      forged.bgmTrack ?? generateMusicTrack(bp.seed, 'pentatonic', 128, traits.modelId, 'heroic');
+      forged.bgmTrack ?? generateMusicTrack(bp.seed, 'pentatonic', 128, nextTraits.modelId, 'heroic');
     setCustomBgmTrack(track);
     soundEngine.setPreferredCustomTrack(track);
     soundEngine.applySfxPack(forged.sfxPack);
@@ -385,18 +391,18 @@ export default function App() {
         prompt: promptText,
         seed: forged.coverAsset.seed,
         createdAt: nowIso,
-        traits,
+        traits: nextTraits,
         payload: forged.coverAsset,
       },
       {
         id: `gen_hero_${bp.seed}`,
         mediaKind: 'image',
         subKind: 'character',
-        title: `${activeHero.name} (${traits.hairStyle})`,
+        title: `${activeHero.name} (${nextTraits.hairStyle})`,
         prompt: promptText,
         seed: bp.seed,
         createdAt: nowIso,
-        traits,
+        traits: nextTraits,
         payload: activeHero,
       },
       {
@@ -407,7 +413,7 @@ export default function App() {
         prompt: promptText,
         seed: forged.sceneAsset.seed,
         createdAt: nowIso,
-        traits,
+        traits: nextTraits,
         payload: forged.sceneAsset,
       },
       {
@@ -418,7 +424,7 @@ export default function App() {
         prompt: promptText,
         seed: forged.uiAsset.seed,
         createdAt: nowIso,
-        traits,
+        traits: nextTraits,
         payload: forged.uiAsset,
       },
       {
@@ -429,7 +435,7 @@ export default function App() {
         prompt: promptText,
         seed: track.seed,
         createdAt: nowIso,
-        traits,
+        traits: nextTraits,
         payload: track,
       },
       {
@@ -440,7 +446,7 @@ export default function App() {
         prompt: promptText,
         seed: forged.cutscene.seed,
         createdAt: nowIso,
-        traits,
+        traits: nextTraits,
         payload: forged.cutscene,
       },
       ...prev.slice(0, 12),
@@ -459,7 +465,7 @@ export default function App() {
       seed: bp.seed,
       plays: 1,
       createdAt: nowIso,
-      traits,
+      traits: nextTraits,
       blueprint: bp,
       gdd: forged.gdd,
       directorPlan: forged.directorPlan,
@@ -512,7 +518,7 @@ export default function App() {
         soundEngine.speakDubbingCue(forged.directorPlan.dubbingLines[0]);
       }
     }, 980);
-  }, [customCharacter, deviceProfile.dynamicScale, deviceProfile.powerSaveActive, deviceProfile.targetFps, muted, promptText, traits]);
+  }, [applyTraitsChange, autoDiversify, customCharacter, deviceProfile.dynamicScale, deviceProfile.powerSaveActive, deviceProfile.targetFps, muted, promptText, traits]);
 
   const handleLaunchPublishedGame = useCallback(
     (entry: PublishedGameEntry) => {
@@ -808,6 +814,8 @@ export default function App() {
           if (latestSave) handleLoadProgress(latestSave.id, true);
         }}
         onGenerateGame={startPromptGeneration}
+        autoDiversify={autoDiversify}
+        setAutoDiversify={setAutoDiversify}
         onStartPlay={() => launchGame(activeLevel)}
         onOpenEditor={(tab) => {
           setActiveEditorGen(tab ?? 'image');

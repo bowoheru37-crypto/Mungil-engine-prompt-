@@ -5,11 +5,14 @@ import {
   drawEyesLayer,
   drawHeadgearLayer,
   drawOffhandGeometry,
+  drawPerspectiveGroundMarker,
   drawShoulderArmorLayer,
   drawUploadedPixelCrest,
   drawWeaponGeometry,
   resolveCharacterMetrics,
 } from './characterParts.ts';
+import { projectPoseForCameraPerspective } from './dimensionEngine.ts';
+import { evaluateImagePoseFrame } from './imageToAsset.ts';
 import { drawCharacter3DStack } from './pseudo3d.ts';
 import type {
   ArtStyleId,
@@ -20,6 +23,9 @@ import type {
   GeneratedCharacterSpec,
   GeneratedCoverAssetSpec,
   HairStyleId,
+  ImageAnimKeyframeSpec,
+  PerspectiveConnectorId,
+  PerspectivePoseProjection,
   SkillStyleId,
   StyleOverrides,
   ValidatorCheck,
@@ -220,6 +226,32 @@ export function getStyleSpec(id: ArtStyleId, customPalettes?: Partial<Record<Art
   return base;
 }
 
+const PERSP_POSE_SCRATCH: PerspectivePoseProjection = {
+  connectorId: '2d_side_h',
+  dimensionClass: '2d',
+  scaleX: 1,
+  scaleY: 1,
+  tiltRad: 0,
+  skewX: 0,
+  offsetY: 0,
+  shadowRadiusX: 0.76,
+  shadowRadiusY: 0.14,
+  crownCompression: 1,
+  groundMarker: 'none',
+};
+
+const ANIM_FRAME_SCRATCH: ImageAnimKeyframeSpec = {
+  offsetX: 0,
+  offsetY: 0,
+  scaleX: 1,
+  scaleY: 1,
+  tiltRad: 0,
+  skewX: 0,
+  stridePhase: 0,
+  auraPulse: 0.5,
+  sheetFrameIndex: 0,
+};
+
 export interface CharacterRenderOpts {
   pose: CharacterAnimState;
   facing: 1 | -1;
@@ -230,6 +262,7 @@ export interface CharacterRenderOpts {
   comboStep?: number;
   rig3d?: boolean;
   yaw?: number;
+  perspective?: PerspectiveConnectorId;
   spring?: BoneSpringState;
   customChar?: GeneratedCharacterSpec;
   hairStyle?: HairStyleId;
@@ -238,7 +271,7 @@ export interface CharacterRenderOpts {
 }
 
 /**
- * Procedural Bowo Player Character renderer adapting live to all 12 art styles & 2D/3D-Stack rigs.
+ * Procedural Bowo Player Character renderer adapting live to all 12 art styles, 10 camera perspectives, & 2D/3D-Stack rigs.
  * Optimized for low-end mobile Canvas 2D (simple primitives, zero offscreen allocations).
  */
 export function drawBowoCharacter(
@@ -249,12 +282,14 @@ export function drawBowoCharacter(
   style: ArtStyleSpec,
   opts: CharacterRenderOpts
 ): void {
+  const effectivePersp = opts.perspective ?? opts.customChar?.imageMovementRig?.defaultPerspective;
   if (opts.rig3d || opts.customChar?.dimension === '3D-Stack') {
     drawCharacter3DStack(ctx, x, y, size, style, {
       pose: opts.pose,
       facing: opts.facing,
       time: opts.time,
       yaw: opts.yaw,
+      perspective: effectivePersp,
       squashX: opts.squashX,
       squashY: opts.squashY,
       flash: opts.flash,
@@ -275,17 +310,28 @@ export function drawBowoCharacter(
   const isClay = style.id === 'clay' || style.id === 'flat';
   const sx = opts.squashX ?? 1;
   const sy = opts.squashY ?? 1;
+  const persp = projectPoseForCameraPerspective(effectivePersp, opts.facing, opts.pose, opts.time, PERSP_POSE_SCRATCH);
+  const rig = opts.customChar?.imageMovementRig;
+  const rigFrame = rig ? evaluateImagePoseFrame(rig, opts.pose, opts.time, ANIM_FRAME_SCRATCH) : null;
 
   ctx.save();
   ctx.translate(x, y);
 
-  // Ground shadow
+  // Ground shadow + perspective marker
   if (opts.overrides.shadowOn && opts.pose !== 'ko') {
     ctx.fillStyle = 'rgba(0,0,0,0.28)';
     ctx.beginPath();
-    ctx.ellipse(0, size * 0.62, m.torsoW * 0.76, size * 0.14, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, size * 0.62, m.torsoW * persp.shadowRadiusX, size * persp.shadowRadiusY, 0, 0, Math.PI * 2);
     ctx.fill();
   }
+  drawPerspectiveGroundMarker(
+    ctx,
+    size * 0.62,
+    m.torsoW * persp.shadowRadiusX,
+    size * persp.shadowRadiusY,
+    persp.groundMarker,
+    m.accentColor
+  );
 
   if (opts.pose === 'ko') {
     ctx.rotate(opts.facing * 1.45);
@@ -296,25 +342,36 @@ export function drawBowoCharacter(
     ctx.transform(1, 0, -opts.facing * 0.22, 1, 0, 0);
   }
 
-  ctx.scale(opts.facing * sx, sy);
-  const bob =
-    opts.pose === 'walk'
-      ? Math.abs(Math.sin(opts.time * 14)) * -size * 0.1
+  if (persp.skewX !== 0 || (rigFrame && rigFrame.skewX !== 0)) {
+    ctx.transform(1, 0, persp.skewX + (rigFrame ? opts.facing * rigFrame.skewX : 0), 1, 0, 0);
+  }
+  if (persp.tiltRad !== 0 || (rigFrame && rigFrame.tiltRad !== 0)) {
+    ctx.rotate(persp.tiltRad + (rigFrame ? opts.facing * rigFrame.tiltRad : 0));
+  }
+
+  ctx.scale(
+    opts.facing * sx * persp.scaleX * (rigFrame?.scaleX ?? 1),
+    sy * persp.scaleY * (rigFrame?.scaleY ?? 1)
+  );
+  const bob = rigFrame
+    ? rigFrame.offsetY * size + persp.offsetY * size
+    : opts.pose === 'walk'
+      ? Math.abs(Math.sin(opts.time * 14)) * -size * 0.1 + persp.offsetY * size
       : opts.pose === 'idle'
-        ? Math.sin(opts.time * 4) * size * 0.03
+        ? Math.sin(opts.time * 4) * size * 0.03 + persp.offsetY * size
         : opts.pose === 'jump'
-          ? -size * 0.06
+          ? -size * 0.06 + persp.offsetY * size
           : opts.pose === 'fall'
-            ? size * 0.05
-            : 0;
-  ctx.translate(0, bob);
+            ? size * 0.05 + persp.offsetY * size
+            : persp.offsetY * size;
+  ctx.translate((rigFrame?.offsetX ?? 0) * size, bob);
 
   if (
     opts.customChar?.customUploadAvatar &&
     ((opts.customChar.preserveOriginalGraphics && Boolean(opts.customChar.originalImageDataUrl)) ||
       opts.customChar.spriteGrid.length > 0)
   ) {
-    drawUploadedPixelCrest(ctx, size * 1.25, opts.customChar, m);
+    drawUploadedPixelCrest(ctx, size * 1.25, opts.customChar, m, rigFrame ?? undefined);
     drawAuraAccessoryLayer(ctx, size, opts.time, m);
     ctx.restore();
     return;

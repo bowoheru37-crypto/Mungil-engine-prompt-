@@ -456,6 +456,7 @@ export interface GeneratedCharacterSpec {
   originalWidth?: number;
   originalHeight?: number;
   preserveOriginalGraphics?: boolean;
+  imageMovementRig?: ImageMovementRigSpec;
 }
 
 export interface GeneratedTrackSpec {
@@ -1443,7 +1444,7 @@ export interface SpriteSheetSliceResult {
 export interface AudioAssetAnalysis {
   ok: boolean;
   filename: string;
-  format: 'ogg' | 'mp3' | 'wav' | 'flac' | 'm4a' | 'unknown';
+  format: 'ogg' | 'mp3' | 'wav' | 'flac' | 'm4a' | 'midi' | 'unknown';
   byteLength: number;
   sampleRate: number;
   channels: number;
@@ -1453,6 +1454,9 @@ export interface AudioAssetAnalysis {
   peakLevel: number;
   waveformBars: number[];
   role: 'bgm' | 'sfx' | 'dubbing';
+  midiNoteCount?: number;
+  midiTrackCount?: number;
+  parsedTrack?: GeneratedTrackSpec;
   note: string;
 }
 
@@ -1556,4 +1560,97 @@ export interface ProviderStatusResponse {
   ok: boolean;
   recommendedProvider: AiProviderId;
   providers: ProviderReadinessItem[];
+}
+
+export type DimensionClass = '2d' | '2.5d' | 'fake_3d' | 'pseudo_3d' | 'light_3d' | 'full_3d';
+
+export type DimensionProjectionKind =
+  | 'orthographic_side'
+  | 'orthographic_vertical'
+  | 'parallax_2_5d'
+  | 'dda_raycast'
+  | 'zstack_voxel'
+  | 'isometric_diamond'
+  | 'hexagonal_grid'
+  | 'topdown_ortho'
+  | 'mode7_chase';
+
+export interface DimensionProfileSpec {
+  connectorId: PerspectiveConnectorId;
+  dimensionClass: DimensionClass;
+  projectionKind: DimensionProjectionKind;
+  label: string;
+  renderMode: RenderMode;
+  cameraPreset: Camera3DPresetId;
+  hybridMode: HybridRender5Mode;
+  parallaxBands: number;
+  zStackSlices: number;
+  fovDeg: number;
+  pitchDeg: number;
+  yawDeg: number;
+  isoSkew: number;
+  maxDrawCallsEco: number;
+  heroTriCapEco: number;
+  propTriCapEco: number;
+  requiresWebGl: boolean;
+}
+
+export type ImageAnimPatternId =
+  | 'squash_bounce'
+  | 'skeletal_swing'
+  | 'afterimage_dash'
+  | 'hover_float'
+  | 'pixel_step'
+  | 'sheet_cycle';
+
+export type ImageModelKind =
+  | 'biped_hero'
+  | 'chibi_mascot'
+  | 'mecha_walker'
+  | 'floating_spirit'
+  | 'boss_colossus'
+  | 'prop_relic';
+
+export type ImageSpriteSheetLayout = 'single_rig' | 'strip_h' | 'strip_v' | 'grid_2x2' | 'grid_4x2';
+
+export interface ImageAnimKeyframeSpec {
+  offsetX: number;
+  offsetY: number;
+  scaleX: number;
+  scaleY: number;
+  tiltRad: number;
+  skewX: number;
+  stridePhase: number;
+  auraPulse: number;
+  sheetFrameIndex: number;
+}
+
+export interface ImageMovementRigSpec {
+  seed: number;
+  sourceTitle: string;
+  sourceFormat: 'png' | 'svg' | 'webp' | 'procedural';
+  preserveOriginalGraphics: boolean;
+  modelKind: ImageModelKind;
+  pattern: ImageAnimPatternId;
+  sheetLayout: ImageSpriteSheetLayout;
+  frameCount: number;
+  cols: number;
+  rows: number;
+  fps: number;
+  defaultPerspective: PerspectiveConnectorId;
+  states: Record<CharacterAnimState, ImageAnimKeyframeSpec[]>;
+}
+
+export interface PerspectivePoseProjection {
+  connectorId: PerspectiveConnectorId;
+  dimensionClass: DimensionClass;
+  scaleX: number;
+  scaleY: number;
+  tiltRad: number;
+  skewX: number;
+  offsetY: number;
+  shadowRadiusX: number;
+  shadowRadiusY: number;
+  crownCompression: number;
+  groundMarker: 'none' | 'diamond' | 'hex' | 'ring' | 'thruster';
 }

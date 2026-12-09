@@ -3,7 +3,10 @@ import {
   inspectAudioBinaryHeader,
   inspectImageBinaryHeader,
   inspectVideoBinaryHeader,
+  parseFbxToMesh,
   parseGlbBinary,
+  parseGltfJsonToMesh,
+  parseMidiBinary,
   parsePlyAsciiToMesh,
   parseStlToMesh,
   svgTextToSpriteAnalysis,
@@ -26,11 +29,13 @@ export interface ImportedAssetSummary {
     | 'obj'
     | 'gltf'
     | 'glb'
+    | 'fbx'
     | 'stl'
     | 'ply'
     | 'svg'
     | 'image'
     | 'audio'
+    | 'midi'
     | 'video'
     | 'json_project'
     | 'top50_project'
@@ -217,6 +222,20 @@ export function importUniversalAssetText(filename: string, rawText: string): Imp
       errors: res.errors,
     };
   }
+  if (lower.endsWith('.fbx')) {
+    const res = parseFbxToMesh(rawText, filename.replace(/\.fbx$/i, ''));
+    return {
+      ok: res.ok,
+      kind: 'fbx',
+      title: res.mesh?.title ?? filename,
+      originalTris: res.originalTris,
+      runtimeTris: res.mesh?.triangles.length ?? 0,
+      decimatedForA70: (res.originalTris ?? 0) > ITEL_A70_TRI_BUDGET,
+      withinBudget: (res.mesh?.triangles.length ?? 0) <= ITEL_A70_TRI_BUDGET,
+      mesh: res.mesh,
+      errors: res.errors,
+    };
+  }
   if (lower.endsWith('.svg') || rawText.trim().startsWith('<svg')) {
     const svg = svgTextToSpriteAnalysis(rawText, filename.replace(/\.svg$/i, ''));
     return {
@@ -262,15 +281,17 @@ export function importUniversalAssetText(filename: string, rawText: string): Imp
           errors: top50.errors,
         };
       }
+      const gltfRes = parseGltfJsonToMesh(q.repairedJson, filename.replace(/\.gltf$/i, ''));
       return {
-        ok: true,
+        ok: gltfRes.ok,
         kind: 'gltf',
-        title: parsed.meshes?.[0]?.name || filename,
-        originalTris: 120,
-        runtimeTris: 120,
-        decimatedForA70: false,
-        withinBudget: true,
-        errors: [],
+        title: gltfRes.mesh?.title ?? parsed.meshes?.[0]?.name ?? filename,
+        originalTris: gltfRes.originalTris,
+        runtimeTris: gltfRes.mesh?.triangles.length ?? 0,
+        decimatedForA70: gltfRes.originalTris > ITEL_A70_TRI_BUDGET,
+        withinBudget: (gltfRes.mesh?.triangles.length ?? 0) <= ITEL_A70_TRI_BUDGET,
+        mesh: gltfRes.mesh,
+        errors: gltfRes.errors,
       };
     } catch {
       return {
@@ -337,6 +358,22 @@ export function importUniversalAssetBytes(filename: string, bytes: Uint8Array): 
     };
   }
 
+  // Binary or ASCII .fbx
+  if (lower.endsWith('.fbx') || (bytes.length >= 18 && String.fromCharCode(...bytes.subarray(0, 18)) === 'Kaydara FBX Binary')) {
+    const res = parseFbxToMesh(bytes, filename.replace(/\.fbx$/i, ''));
+    return {
+      ok: res.ok,
+      kind: 'fbx',
+      title: res.mesh?.title ?? filename,
+      originalTris: res.originalTris,
+      runtimeTris: res.mesh?.triangles.length ?? 0,
+      decimatedForA70: res.originalTris > ITEL_A70_TRI_BUDGET,
+      withinBudget: (res.mesh?.triangles.length ?? 0) <= ITEL_A70_TRI_BUDGET,
+      mesh: res.mesh,
+      errors: res.errors,
+    };
+  }
+
   // Binary or ASCII .stl
   if (lower.endsWith('.stl')) {
     const res = parseStlToMesh(bytes, filename.replace(/\.stl$/i, ''));
@@ -369,6 +406,22 @@ export function importUniversalAssetBytes(filename: string, bytes: Uint8Array): 
       imageHeader: header,
       spriteAnalysis: svgRes?.analysis,
       errors: header.ok ? [] : [header.note],
+    };
+  }
+
+  // Standard MIDI (.mid, .midi)
+  if (/\.(mid|midi)$/i.test(lower) || (bytes.length >= 4 && bytes[0] === 0x4d && bytes[1] === 0x54 && bytes[2] === 0x68 && bytes[3] === 0x64)) {
+    const midiInfo = parseMidiBinary(bytes, filename, 'bgm');
+    return {
+      ok: midiInfo.ok,
+      kind: 'midi',
+      title: filename,
+      originalTris: 0,
+      runtimeTris: 0,
+      decimatedForA70: false,
+      withinBudget: true,
+      audioInfo: midiInfo,
+      errors: midiInfo.ok ? [] : [midiInfo.note],
     };
   }
 

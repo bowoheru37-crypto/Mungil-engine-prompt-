@@ -2,6 +2,7 @@ import { BookOpen, Box, Download, ImagePlus, Layers, LayoutTemplate, Sparkles, U
 import { useEffect, useRef, useState } from 'react';
 
 import { drawBowoCharacter, drawGroundTile, drawTreeAsset, getStyleSpec, renderGameCoverToCanvas } from '../../engine/artStyles';
+import { preloadAsset, type PreloadAssetKind } from '../../engine/assetPreloader';
 import { soundEngine } from '../../engine/audio';
 import { encodeIndexedImage, hexPaletteToRgba } from '../../engine/binaryFoundation';
 import {
@@ -12,6 +13,7 @@ import {
 import {
   analyzeRgbaToStyledAsset,
   ATELIER_PRESETS,
+  evaluateImagePoseFrame,
   extrudeImageAnalysisToMesh3D,
   generateCharacter,
   generateGameCoverAsset,
@@ -21,6 +23,7 @@ import {
   generateUiScreenAsset,
   imageAnalysisToCharacterSpec,
   parseAtelierSetupJson,
+  synthesizeImageMovementRig,
 } from '../../engine/generators';
 import {
   buildGlbBinary,
@@ -28,9 +31,10 @@ import {
   sliceSpriteSheetRgba,
   svgTextToSpriteAnalysis,
 } from '../../engine/mediaProcessors';
-import { renderMesh3DPreview, renderMode7Horizon } from '../../engine/pseudo3d';
+import { renderMesh3DPreview, renderMode7Horizon, renderRaycastCorridor } from '../../engine/pseudo3d';
 import {
   ART_STYLE_SHORT_OPTIONS,
+  CAMERA_PERSPECTIVE_OPTIONS,
   GENERATOR_MODEL_OPTIONS,
   HAIR_STYLE_OPTIONS,
   SKILL_STYLE_OPTIONS,
@@ -47,7 +51,10 @@ import type {
   GeneratedMesh3DSpec,
   GeneratedSceneAssetSpec,
   GeneratedUiScreenAssetSpec,
+  ImageAnimPatternId,
   ImageBinaryHeaderInfo,
+  ImageModelKind,
+  ImageSpriteSheetLayout,
   ImageUploadAnalysisSpec,
   PromptGenerationTraits,
   SpriteSheetSliceResult,
@@ -159,16 +166,27 @@ export function EditorImageGenerator({
   const [meshWireframe, setMeshWireframe] = useState(false);
   const [meshLod, setMeshLod] = useState<0 | 1 | 2>(0);
   const [meshYawDeg, setMeshYawDeg] = useState(28);
+  const [meshPitchDeg, setMeshPitchDeg] = useState(14);
+  const [meshImportNote, setMeshImportNote] = useState('');
   const [meshSpec, setMeshSpec] = useState<GeneratedMesh3DSpec>(() =>
     generateMesh3DFromPrompt(seed, promptText, 'character', 'gh_tripo_sr', false)
   );
   const meshCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const meshDragRef = useRef<{ active: boolean; lastX: number; lastY: number }>({
+    active: false,
+    lastX: 0,
+    lastY: 0,
+  });
 
   // Upload Image -> 2D/3D AI + Sprite Sheet Slicer state
   const [uploadRes, setUploadRes] = useState<16 | 24 | 32>(24);
   const [uploadAutoBg, setUploadAutoBg] = useState(true);
   const [uploadOutline, setUploadOutline] = useState(true);
   const [uploadPreserveOriginal, setUploadPreserveOriginal] = useState(true);
+  const [animModelKind, setAnimModelKind] = useState<ImageModelKind>('biped_hero');
+  const [animPattern, setAnimPattern] = useState<ImageAnimPatternId>('squash_bounce');
+  const [animSheetLayout, setAnimSheetLayout] = useState<ImageSpriteSheetLayout>('single_rig');
+  const [animateUploadPreview, setAnimateUploadPreview] = useState(true);
   const [uploadRawRgba, setUploadRawRgba] = useState<{
     data: Uint8ClampedArray;
     w: number;
@@ -227,24 +245,39 @@ export function EditorImageGenerator({
       if (!ctx) return;
 
       const t = now * 0.001;
-      const sky = ctx.createLinearGradient(0, 0, 0, canvas.height);
-      sky.addColorStop(0, style.palette[0]);
-      sky.addColorStop(1, style.palette[1]);
-      ctx.fillStyle = sky;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      drawGroundTile(ctx, 0, canvas.height - 44, canvas.width, 44, style, 1);
+      const persp = traits.cameraPerspective;
+      if (persp === 'fake_3d_raycast' || persp === 'first_person') {
+        renderRaycastCorridor(ctx, canvas.width, canvas.height, t * 28, style);
+      } else {
+        const sky = ctx.createLinearGradient(0, 0, 0, canvas.height);
+        sky.addColorStop(0, style.palette[0]);
+        sky.addColorStop(1, style.palette[1]);
+        ctx.fillStyle = sky;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        if (persp !== 'top_down' && persp !== 'isometric' && persp !== 'hexagonal') {
+          drawGroundTile(ctx, 0, canvas.height - 44, canvas.width, 44, style, 1);
+        }
+      }
 
-      drawBowoCharacter(ctx, canvas.width * 0.5, canvas.height - 74, 42, style, {
-        pose: charPose,
-        facing: 1,
-        time: t,
-        rig3d: charDim === '3D-Stack',
-        yaw: charDim === '3D-Stack' ? Math.sin(t * 1.3) * 0.65 : 0.25,
-        customChar: charSpec,
-        overrides: styleOverrides,
-        hairStyle: traits.hairStyle,
-        skillStyle: traits.skillStyle,
-      });
+      drawBowoCharacter(
+        ctx,
+        canvas.width * 0.5,
+        persp === 'top_down' || persp === 'isometric' || persp === 'hexagonal' ? canvas.height * 0.58 : canvas.height - 74,
+        42,
+        style,
+        {
+          pose: charPose,
+          facing: 1,
+          time: t,
+          perspective: persp,
+          rig3d: charDim === '3D-Stack',
+          yaw: charDim === '3D-Stack' ? Math.sin(t * 1.3) * 0.65 : 0.25,
+          customChar: charSpec,
+          overrides: styleOverrides,
+          hairStyle: traits.hairStyle,
+          skillStyle: traits.skillStyle,
+        }
+      );
 
       // Miniature 16x16 emblem badge top-right of preview
       const cell = 4;
@@ -261,7 +294,7 @@ export function EditorImageGenerator({
     };
     rafId = window.requestAnimationFrame(loop);
     return () => window.cancelAnimationFrame(rafId);
-  }, [charDim, charPose, charSpec, spriteSpec, style, styleOverrides, subMode, traits.hairStyle, traits.skillStyle]);
+  }, [charDim, charPose, charSpec, spriteSpec, style, styleOverrides, subMode, traits.cameraPerspective, traits.hairStyle, traits.skillStyle]);
 
   // Sync cover when regenerated externally
   useEffect(() => {
@@ -383,14 +416,14 @@ export function EditorImageGenerator({
 
     renderMesh3DPreview(ctx, canvas.width, canvas.height, meshSpec, {
       yawRad: (meshYawDeg * Math.PI) / 180,
-      pitchRad: cameraPreset === 'iso_fixed' ? 0.45 : 0.25,
+      pitchRad: cameraPreset === 'iso_fixed' ? 0.45 : (meshPitchDeg * Math.PI) / 180,
       cameraPreset,
       wireframe: meshWireframe,
       lod: meshLod,
     });
-  }, [cameraPreset, meshLod, meshSpec, meshWireframe, meshYawDeg, subMode]);
+  }, [cameraPreset, meshLod, meshPitchDeg, meshSpec, meshWireframe, meshYawDeg, subMode]);
 
-  // Upload Analysis render (Exact lossless image OR stylized pixel preview)
+  // Upload Analysis render (Exact lossless image + live animated rig preview OR stylized pixel preview)
   useEffect(() => {
     if (subMode !== 'upload' || !uploadedAnalysis) return;
     const canvas = uploadCanvasRef.current;
@@ -398,14 +431,31 @@ export function EditorImageGenerator({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const drawGridFallback = () => {
+    const previewRig = synthesizeImageMovementRig(uploadedAnalysis, {
+      modelKind: animModelKind,
+      pattern: animPattern,
+      sheetLayout: animSheetLayout,
+      sheetCols: sliceGrid.cols > 1 ? sliceGrid.cols : undefined,
+      sheetRows: sliceGrid.rows > 1 ? sliceGrid.rows : undefined,
+      preserveOriginalGraphics: uploadPreserveOriginal,
+      defaultPerspective: traits.cameraPerspective,
+    });
+
+    const drawGridFallback = (tSec = 0) => {
       ctx.fillStyle = style.palette[0];
       ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const kf = animateUploadPreview ? evaluateImagePoseFrame(previewRig, charPose, tSec) : null;
       const n = uploadedAnalysis.resolution;
-      const cell = Math.floor((Math.min(canvas.width, canvas.height) * 0.8) / n);
-      const ox = Math.floor((canvas.width - n * cell) * 0.5);
-      const oy = Math.floor((canvas.height - n * cell) * 0.5);
-
+      const cell = Math.floor((Math.min(canvas.width, canvas.height) * 0.72) / n);
+      ctx.save();
+      ctx.translate(canvas.width * 0.5 + (kf?.offsetX ?? 0) * 60, canvas.height * 0.52 + (kf?.offsetY ?? 0) * 60);
+      if (kf) {
+        if (kf.skewX !== 0) ctx.transform(1, 0, kf.skewX, 1, 0, 0);
+        if (kf.tiltRad !== 0) ctx.rotate(kf.tiltRad);
+        ctx.scale(kf.scaleX, kf.scaleY);
+      }
+      const ox = -n * cell * 0.5;
+      const oy = -n * cell * 0.5;
       for (let r = 0; r < n; r++) {
         for (let c = 0; c < n; c++) {
           const idx = uploadedAnalysis.grid[r]?.[c] ?? 0;
@@ -416,13 +466,16 @@ export function EditorImageGenerator({
           ctx.fillRect(ox + c * cell, oy + r * cell, cell, cell);
         }
       }
+      ctx.restore();
     };
 
     if (uploadPreserveOriginal && uploadedAnalysis.originalImageDataUrl) {
       let cancelled = false;
-      const renderLossless = (imgEl: HTMLImageElement) => {
+      let rafId = 0;
+      let loadedImg: HTMLImageElement | null = null;
+
+      const drawFrame = (imgEl: HTMLImageElement, tSec: number) => {
         if (cancelled) return;
-        // Subtle dark checkerboard background to show preserved alpha transparency
         const tile = 16;
         for (let y = 0; y < canvas.height; y += tile) {
           for (let x = 0; x < canvas.width; x += tile) {
@@ -430,7 +483,7 @@ export function EditorImageGenerator({
             ctx.fillRect(x, y, tile, tile);
           }
         }
-        const pad = 18;
+        const pad = 24;
         const availW = canvas.width - pad * 2;
         const availH = canvas.height - pad * 2;
         const natW = Math.max(1, imgEl.naturalWidth || uploadedAnalysis.originalWidth || 128);
@@ -438,33 +491,83 @@ export function EditorImageGenerator({
         const fit = Math.min(availW / natW, availH / natH);
         const dw = Math.round(natW * fit);
         const dh = Math.round(natH * fit);
-        const dx = Math.round((canvas.width - dw) * 0.5);
-        const dy = Math.round((canvas.height - dh) * 0.5);
+        const kf = animateUploadPreview ? evaluateImagePoseFrame(previewRig, charPose, tSec) : null;
+
+        ctx.save();
+        ctx.translate(canvas.width * 0.5 + (kf?.offsetX ?? 0) * 48, canvas.height * 0.5 + (kf?.offsetY ?? 0) * 48);
+        if (kf) {
+          if (kf.skewX !== 0) ctx.transform(1, 0, kf.skewX, 1, 0, 0);
+          if (kf.tiltRad !== 0) ctx.rotate(kf.tiltRad);
+          ctx.scale(kf.scaleX, kf.scaleY);
+        }
         ctx.imageSmoothingEnabled = !(natW <= 64 && natH <= 64);
-        ctx.drawImage(imgEl, dx, dy, dw, dh);
+        ctx.drawImage(imgEl, -dw * 0.5, -dh * 0.5, dw, dh);
         ctx.imageSmoothingEnabled = true;
+        ctx.restore();
 
         ctx.fillStyle = 'rgba(2,6,23,0.78)';
-        ctx.fillRect(8, 8, 224, 22);
+        ctx.fillRect(8, 8, 286, 22);
         ctx.fillStyle = '#34d399';
         ctx.font = 'bold 10px monospace';
-        ctx.fillText(`EXACT ORIGINAL · ${natW}x${natH}px`, 14, 22);
+        ctx.fillText(`EXACT ${previewRig.sourceFormat.toUpperCase()} · ${natW}x${natH}px · ${charPose.toUpperCase()}`, 14, 22);
+      };
+
+      const startLoop = (imgEl: HTMLImageElement) => {
+        loadedImg = imgEl;
+        drawFrame(imgEl, 0);
+        if (!animateUploadPreview) return;
+        let last = 0;
+        const step = (now: number) => {
+          if (cancelled) return;
+          rafId = window.requestAnimationFrame(step);
+          if (now - last < 55) return;
+          last = now;
+          if (loadedImg) drawFrame(loadedImg, now * 0.001);
+        };
+        rafId = window.requestAnimationFrame(step);
       };
 
       const img = new Image();
-      img.onload = () => renderLossless(img);
-      img.onerror = drawGridFallback;
+      img.onload = () => startLoop(img);
+      img.onerror = () => drawGridFallback(0);
       img.src = uploadedAnalysis.originalImageDataUrl;
       if (img.complete && img.naturalWidth > 0) {
-        renderLossless(img);
+        startLoop(img);
       }
       return () => {
         cancelled = true;
+        if (rafId) window.cancelAnimationFrame(rafId);
       };
     }
 
-    drawGridFallback();
-  }, [style.palette, subMode, uploadPreserveOriginal, uploadedAnalysis]);
+    if (!animateUploadPreview) {
+      drawGridFallback(0);
+      return;
+    }
+    let rafId = 0;
+    let last = 0;
+    const stepGrid = (now: number) => {
+      rafId = window.requestAnimationFrame(stepGrid);
+      if (now - last < 65) return;
+      last = now;
+      drawGridFallback(now * 0.001);
+    };
+    rafId = window.requestAnimationFrame(stepGrid);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    animModelKind,
+    animPattern,
+    animSheetLayout,
+    animateUploadPreview,
+    charPose,
+    sliceGrid.cols,
+    sliceGrid.rows,
+    style.palette,
+    subMode,
+    traits.cameraPerspective,
+    uploadPreserveOriginal,
+    uploadedAnalysis,
+  ]);
 
   const regenerateCurrent = (seedOverride?: number) => {
     const nextSeed =
@@ -566,7 +669,10 @@ export function EditorImageGenerator({
     try {
       const resp = await fetch('/api/ai/asset-blueprint', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'MungilEngineV7',
+        },
         body: JSON.stringify({
           kind: subMode,
           prompt: promptText || 'Dawn Guardian Knight',
@@ -645,10 +751,44 @@ export function EditorImageGenerator({
         }
       }
 
-      // Universal binary / text importer (.glb, .stl, .ply, .obj, .svg, .png, .webp, .jpg, .bmp)
+      // Validate & cache supported binary formats in IndexedDB vault immediately
+      const preloadKind: PreloadAssetKind | null = lower.endsWith('.png')
+        ? 'png'
+        : lower.endsWith('.webp')
+          ? 'webp'
+          : lower.endsWith('.svg')
+            ? 'svg'
+            : lower.endsWith('.glb')
+              ? 'glb'
+              : lower.endsWith('.gltf')
+                ? 'gltf'
+                : lower.endsWith('.fbx')
+                  ? 'fbx'
+                  : null;
+      if (preloadKind) {
+        void preloadAsset({
+          key: `upload_${file.name}_${bytes.byteLength}`,
+          kind: preloadKind,
+          bytes,
+          mime: file.type || undefined,
+        }).then((res) => {
+          if (res.ok && res.cached) {
+            setMeshImportNote((prev) =>
+              preloadKind === 'glb' || preloadKind === 'gltf' || preloadKind === 'fbx'
+                ? `${prev ? `${prev} · ` : ''}IDB cached (${res.crc32Hex.slice(0, 6)})`
+                : prev
+            );
+          }
+        });
+      }
+
+      // Universal binary / text importer (.glb, .gltf, .fbx, .stl, .ply, .obj, .svg, .png, .webp, .jpg, .bmp)
       const imported = importUniversalAssetBytes(file.name, bytes);
       if (imported.ok && imported.mesh) {
         setMeshSpec(imported.mesh);
+        setMeshImportNote(
+          `${imported.kind.toUpperCase()} "${imported.title}" · ${imported.originalTris} -> ${imported.runtimeTris} tris (drag to orbit)`
+        );
         setSubMode('mesh3d');
         setStatusMsg(
           `Imported ${imported.kind.toUpperCase()} "${imported.title}" (${imported.originalTris} -> ${imported.runtimeTris} tris Itel A70 ready)`
@@ -664,15 +804,19 @@ export function EditorImageGenerator({
         if (autoEquipCharacter) {
           const char = imageAnalysisToCharacterSpec(imported.spriteAnalysis, charDim, {
             preserveOriginalGraphics: uploadPreserveOriginal,
+            modelKind: animModelKind,
+            pattern: animPattern,
+            sheetLayout: animSheetLayout,
+            cameraPerspective: traits.cameraPerspective,
           });
           const equipped = { ...char, hairStyle: traits.hairStyle, skillStyle: traits.skillStyle };
           setCharSpec(equipped);
           onApplyCharacter(equipped);
           setSubMode('character');
-          setStatusMsg(`Equipped exact SVG "${file.name}" onto Hero (zero quality loss)`);
+          setStatusMsg(`Equipped exact SVG "${file.name}" onto Hero (zero quality loss · IDB cached)`);
         } else {
           setSubMode('upload');
-          setStatusMsg(imported.imageHeader?.note || `Parsed SVG vector "${file.name}" losslessly`);
+          setStatusMsg(`${imported.imageHeader?.note || `Parsed SVG vector "${file.name}" losslessly`} · IDB cached`);
         }
         soundEngine.playSfx('settings_save');
         return;
@@ -761,6 +905,12 @@ export function EditorImageGenerator({
           if (autoEquipCharacter) {
             const char = imageAnalysisToCharacterSpec(analysis, charDim, {
               preserveOriginalGraphics: uploadPreserveOriginal,
+              modelKind: animModelKind,
+              pattern: animPattern,
+              sheetLayout: animSheetLayout,
+              sheetCols: sliceGrid.cols > 1 ? sliceGrid.cols : undefined,
+              sheetRows: sliceGrid.rows > 1 ? sliceGrid.rows : undefined,
+              cameraPerspective: traits.cameraPerspective,
             });
             const equipped = { ...char, hairStyle: traits.hairStyle, skillStyle: traits.skillStyle };
             setCharSpec(equipped);
@@ -1068,12 +1218,37 @@ export function EditorImageGenerator({
             />
           )}
           {subMode === 'mesh3d' && (
-            <canvas
-              ref={meshCanvasRef}
-              width={480}
-              height={300}
-              className="aspect-[480/300] w-full rounded-xl border border-(--border) bg-slate-950"
-            />
+            <div className="space-y-2">
+              <canvas
+                ref={meshCanvasRef}
+                width={480}
+                height={300}
+                onPointerDown={(e) => {
+                  meshDragRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                }}
+                onPointerMove={(e) => {
+                  if (!meshDragRef.current.active) return;
+                  const dx = e.clientX - meshDragRef.current.lastX;
+                  const dy = e.clientY - meshDragRef.current.lastY;
+                  meshDragRef.current.lastX = e.clientX;
+                  meshDragRef.current.lastY = e.clientY;
+                  setMeshYawDeg((y) => (y + dx * 0.9 + 360) % 360);
+                  setMeshPitchDeg((p) => Math.max(-45, Math.min(75, Math.round(p + dy * 0.55))));
+                }}
+                onPointerUp={(e) => {
+                  meshDragRef.current.active = false;
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                }}
+                className="aspect-[480/300] w-full cursor-grab touch-none rounded-xl border border-(--border) bg-slate-950 active:cursor-grabbing"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--border) bg-(--surface-2) px-3 py-1.5 font-mono-num text-[11px] text-(--muted)">
+                <span>{meshImportNote || `${meshSpec.title} · Drag canvas to orbit 3D preview`}</span>
+                <span>{meshSpec.vertices.length} verts · {meshSpec.triangles.length} tris</span>
+              </div>
+            </div>
           )}
           {subMode === 'upload' && (
             <div className="space-y-3">
@@ -1087,8 +1262,8 @@ export function EditorImageGenerator({
               ) : (
                 <div className="flex aspect-[480/260] w-full flex-col items-center justify-center rounded-xl border border-dashed border-(--border) bg-(--surface-2) p-4 text-center">
                   <ImagePlus className="h-8 w-8 text-(--muted)" />
-                  <div className="mt-2 text-xs font-bold text-(--text)">Upload PNG / WEBP / SVG / GLB / STL / PLY / OBJ</div>
-                  <div className="mt-1 text-[11px] text-(--muted)">Auto-converts raster, vector, or 3D models into Itel A70 ready game assets</div>
+                  <div className="mt-2 text-xs font-bold text-(--text)">Upload PNG / WEBP / SVG / GLB / GLTF / FBX / STL / PLY / OBJ</div>
+                  <div className="mt-1 text-[11px] text-(--muted)">Validates headers, caches in IndexedDB, and converts into Itel A70 ready game assets</div>
                 </div>
               )}
               {imageHeaderInfo && (
@@ -1101,7 +1276,7 @@ export function EditorImageGenerator({
               )}
               <input
                 type="file"
-                accept="image/*,.svg,.png,.webp,.jpg,.jpeg,.bmp,.glb,.gltf,.obj,.stl,.ply,.json"
+                accept="image/*,.svg,.png,.webp,.jpg,.jpeg,.bmp,.glb,.gltf,.fbx,.obj,.stl,.ply,.json"
                 onChange={handleFileUpload}
                 className="block w-full text-xs text-(--muted) file:mr-3 file:rounded-xl file:border-0 file:bg-(--surface-2) file:px-3 file:py-2 file:text-xs file:font-bold file:text-(--text)"
               />
@@ -1175,25 +1350,52 @@ export function EditorImageGenerator({
               </button>
             )}
             {subMode === 'upload' && uploadedAnalysis && (
-              <button
-                type="button"
-                onClick={() => {
-                  const char = imageAnalysisToCharacterSpec(uploadedAnalysis, charDim, {
-                    preserveOriginalGraphics: uploadPreserveOriginal,
-                  });
-                  const equipped = { ...char, hairStyle: traits.hairStyle, skillStyle: traits.skillStyle };
-                  setCharSpec(equipped);
-                  onApplyCharacter(equipped);
-                  setStatusMsg(
-                    uploadPreserveOriginal && uploadedAnalysis.originalImageDataUrl
-                      ? 'Equipped exact lossless image onto Game Hero (2D/3D ready)'
-                      : 'Converted stylized upload & applied to Game Hero'
-                  );
-                }}
-                className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
-              >
-                Equip as Hero
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const char = imageAnalysisToCharacterSpec(uploadedAnalysis, charDim, {
+                      preserveOriginalGraphics: uploadPreserveOriginal,
+                      modelKind: animModelKind,
+                      pattern: animPattern,
+                      sheetLayout: animSheetLayout,
+                      sheetCols: sliceGrid.cols > 1 ? sliceGrid.cols : undefined,
+                      sheetRows: sliceGrid.rows > 1 ? sliceGrid.rows : undefined,
+                      cameraPerspective: traits.cameraPerspective,
+                    });
+                    const equipped = { ...char, hairStyle: traits.hairStyle, skillStyle: traits.skillStyle };
+                    setCharSpec(equipped);
+                    onApplyCharacter(equipped);
+                    setStatusMsg(
+                      uploadPreserveOriginal && uploadedAnalysis.originalImageDataUrl
+                        ? `Equipped exact animated ${animPattern} image onto Game Hero`
+                        : `Converted stylized upload (${animPattern}) & applied to Game Hero`
+                    );
+                  }}
+                  className="touch-btn rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950"
+                >
+                  Equip Animated Hero
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const rig = synthesizeImageMovementRig(uploadedAnalysis, {
+                      modelKind: animModelKind,
+                      pattern: animPattern,
+                      sheetLayout: animSheetLayout,
+                      sheetCols: sliceGrid.cols > 1 ? sliceGrid.cols : undefined,
+                      sheetRows: sliceGrid.rows > 1 ? sliceGrid.rows : undefined,
+                      preserveOriginalGraphics: uploadPreserveOriginal,
+                      defaultPerspective: traits.cameraPerspective,
+                    });
+                    downloadText(`${uploadedAnalysis.title.replace(/\s+/g, '_')}_anim_rig.json`, JSON.stringify(rig, null, 2));
+                    setStatusMsg(`Exported 8-state movement rig JSON (${rig.modelKind} · ${rig.pattern})`);
+                  }}
+                  className="touch-btn rounded-xl border border-(--border) bg-(--surface-2) px-3 text-xs font-bold text-(--text)"
+                >
+                  Anim Rig JSON
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -1232,6 +1434,16 @@ export function EditorImageGenerator({
                     Equip 3D Mesh in World
                   </button>
                 )}
+                <label className="touch-btn inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-sky-500/45 bg-sky-500/10 px-3 text-xs font-bold text-sky-300 hover:border-sky-400">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Upload 3D (.glb/.gltf/.fbx)</span>
+                  <input
+                    type="file"
+                    accept=".glb,.gltf,.fbx,.obj,.stl,.ply"
+                    onChange={handleFileUpload}
+                    className="sr-only"
+                  />
+                </label>
                 <button
                   type="button"
                   onClick={() => {
@@ -1391,13 +1603,33 @@ export function EditorImageGenerator({
                 </label>
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5">
-                {(['idle', 'walk', 'attack'] as const).map((p) => (
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-(--muted)">Camera Perspective (10 Angles)</span>
+                <select
+                  value={traits.cameraPerspective}
+                  onChange={(e) =>
+                    onUpdateTraits({
+                      ...traits,
+                      cameraPerspective: e.target.value as PromptGenerationTraits['cameraPerspective'],
+                    })
+                  }
+                  className="touch-btn w-full rounded-xl border border-(--border) bg-(--surface-2) px-2.5 text-xs font-semibold text-(--text)"
+                >
+                  {CAMERA_PERSPECTIVE_OPTIONS.map((cp) => (
+                    <option key={cp.id} value={cp.id}>
+                      {cp.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="grid grid-cols-4 gap-1.5">
+                {(['idle', 'walk', 'jump', 'fall', 'attack', 'dash', 'hurt', 'ko'] as const).map((p) => (
                   <button
                     key={p}
                     type="button"
                     onClick={() => setCharPose(p)}
-                    className={`touch-btn rounded-xl border text-xs font-bold capitalize ${
+                    className={`touch-btn rounded-xl border text-[11px] font-bold capitalize ${
                       charPose === p ? 'border-(--accent) bg-(--accent)/15 text-(--accent)' : 'border-(--border) bg-(--surface-2)'
                     }`}
                   >
@@ -1645,6 +1877,100 @@ export function EditorImageGenerator({
                   )}
                 </div>
               )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-bold text-(--muted)">Sprite Model Type</span>
+                  <select
+                    value={animModelKind}
+                    onChange={(e) => setAnimModelKind(e.target.value as ImageModelKind)}
+                    className="touch-btn w-full rounded-xl border border-(--border) bg-(--surface-2) px-2 text-xs font-semibold text-(--text)"
+                  >
+                    <option value="biped_hero">Biped Hero</option>
+                    <option value="chibi_mascot">Chibi Mascot</option>
+                    <option value="mecha_walker">Mecha Walker</option>
+                    <option value="floating_spirit">Floating Spirit</option>
+                    <option value="boss_colossus">Boss Colossus</option>
+                    <option value="prop_relic">Prop / Relic</option>
+                  </select>
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-bold text-(--muted)">Movement Anim Pattern</span>
+                  <select
+                    value={animPattern}
+                    onChange={(e) => setAnimPattern(e.target.value as ImageAnimPatternId)}
+                    className="touch-btn w-full rounded-xl border border-(--border) bg-(--surface-2) px-2 text-xs font-semibold text-(--text)"
+                  >
+                    <option value="squash_bounce">Squash &amp; Bounce</option>
+                    <option value="skeletal_swing">Skeletal Swing</option>
+                    <option value="afterimage_dash">Afterimage Dash</option>
+                    <option value="hover_float">Hover Float</option>
+                    <option value="pixel_step">Pixel Frame Step</option>
+                    <option value="sheet_cycle">Sprite Sheet Cycle</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-bold text-(--muted)">Sheet Layout</span>
+                  <select
+                    value={animSheetLayout}
+                    onChange={(e) => setAnimSheetLayout(e.target.value as ImageSpriteSheetLayout)}
+                    className="touch-btn w-full rounded-xl border border-(--border) bg-(--surface-2) px-2 text-xs font-semibold text-(--text)"
+                  >
+                    <option value="single_rig">Single Image Rig</option>
+                    <option value="strip_h">Horizontal Strip (4x1)</option>
+                    <option value="strip_v">Vertical Strip (1x4)</option>
+                    <option value="grid_2x2">Grid 2x2</option>
+                    <option value="grid_4x2">Grid 4x2</option>
+                  </select>
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-bold text-(--muted)">Camera Angle</span>
+                  <select
+                    value={traits.cameraPerspective}
+                    onChange={(e) =>
+                      onUpdateTraits({
+                        ...traits,
+                        cameraPerspective: e.target.value as PromptGenerationTraits['cameraPerspective'],
+                      })
+                    }
+                    className="touch-btn w-full rounded-xl border border-(--border) bg-(--surface-2) px-2 text-xs font-semibold text-(--text)"
+                  >
+                    {CAMERA_PERSPECTIVE_OPTIONS.map((cp) => (
+                      <option key={cp.id} value={cp.id}>
+                        {cp.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1">
+                {(['idle', 'walk', 'jump', 'fall', 'attack', 'dash', 'hurt', 'ko'] as const).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setCharPose(p)}
+                    className={`rounded-lg border py-1 text-[10px] font-bold capitalize ${
+                      charPose === p ? 'border-(--accent) bg-(--accent)/15 text-(--accent)' : 'border-(--border) bg-(--surface-2)'
+                    }`}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setAnimateUploadPreview((v) => !v)}
+                className={`touch-btn w-full rounded-xl border text-xs font-bold ${
+                  animateUploadPreview ? 'border-emerald-400 bg-emerald-500/15 text-emerald-300' : 'border-(--border) bg-(--surface-2) text-(--muted)'
+                }`}
+              >
+                {animateUploadPreview ? 'Live Movement Animation: ON' : 'Live Movement Animation: PAUSED'}
+              </button>
 
               {uploadedAnalysis && (
                 <button

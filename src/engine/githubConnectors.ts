@@ -963,7 +963,7 @@ export async function adoptGitHubRepoIntoEngine(
   try {
     const resp = await fetch('/api/github/inspect', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'MungilEngineV7' },
       body: JSON.stringify({ repo: plugin.repo, category: plugin.category }),
       signal: controller.signal,
     });

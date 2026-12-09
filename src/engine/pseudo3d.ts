@@ -15,11 +15,14 @@ import {
   drawEyesLayer,
   drawHeadgearLayer,
   drawOffhandGeometry,
+  drawPerspectiveGroundMarker,
   drawShoulderArmorLayer,
   drawUploadedPixelCrest,
   drawWeaponGeometry,
   resolveCharacterMetrics,
 } from './characterParts.ts';
+import { projectPoseForCameraPerspective } from './dimensionEngine.ts';
+import { evaluateImagePoseFrame } from './imageToAsset.ts';
 import {
   calcFogFactor,
   composeModelMatrix,
@@ -40,9 +43,38 @@ import type {
   GeneratedMesh3DSpec,
   GeneratedTerrainSpec,
   HairStyleId,
+  ImageAnimKeyframeSpec,
+  PerspectiveConnectorId,
+  PerspectivePoseProjection,
   SkillStyleId,
   StyleOverrides,
 } from './types.ts';
+
+const STACK_PERSP_SCRATCH: PerspectivePoseProjection = {
+  connectorId: 'pseudo_3d_zstack',
+  dimensionClass: 'pseudo_3d',
+  scaleX: 1,
+  scaleY: 1,
+  tiltRad: 0,
+  skewX: 0,
+  offsetY: 0,
+  shadowRadiusX: 0.8,
+  shadowRadiusY: 0.16,
+  crownCompression: 1,
+  groundMarker: 'none',
+};
+
+const STACK_RIG_SCRATCH: ImageAnimKeyframeSpec = {
+  offsetX: 0,
+  offsetY: 0,
+  scaleX: 1,
+  scaleY: 1,
+  tiltRad: 0,
+  skewX: 0,
+  stridePhase: 0,
+  auraPulse: 0.5,
+  sheetFrameIndex: 0,
+};
 
 export interface ProjectedPoint {
   sx: number;
@@ -82,6 +114,7 @@ export function drawCharacter3DStack(
     facing: 1 | -1;
     time: number;
     yaw?: number;
+    perspective?: PerspectiveConnectorId;
     squashX?: number;
     squashY?: number;
     flash?: number;
@@ -99,6 +132,15 @@ export function drawCharacter3DStack(
   const yaw = opts.yaw ?? (opts.facing === 1 ? 0.32 : -0.32);
   const cosY = Math.cos(yaw);
   const sinY = Math.sin(yaw);
+  const persp = projectPoseForCameraPerspective(
+    opts.perspective ?? opts.customChar?.imageMovementRig?.defaultPerspective ?? 'pseudo_3d_zstack',
+    opts.facing,
+    opts.pose,
+    opts.time,
+    STACK_PERSP_SCRATCH
+  );
+  const rig = opts.customChar?.imageMovementRig;
+  const rigFrame = rig ? evaluateImagePoseFrame(rig, opts.pose, opts.time, STACK_RIG_SCRATCH) : null;
 
   ctx.save();
   ctx.translate(x, y);
@@ -106,9 +148,17 @@ export function drawCharacter3DStack(
   if (opts.overrides.shadowOn && opts.pose !== 'ko') {
     ctx.fillStyle = 'rgba(0,0,0,0.34)';
     ctx.beginPath();
-    ctx.ellipse(0, size * 0.64, m.torsoW * 0.8, size * 0.16, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, size * 0.64, m.torsoW * persp.shadowRadiusX, size * persp.shadowRadiusY, 0, 0, Math.PI * 2);
     ctx.fill();
   }
+  drawPerspectiveGroundMarker(
+    ctx,
+    size * 0.64,
+    m.torsoW * persp.shadowRadiusX,
+    size * persp.shadowRadiusY,
+    persp.groundMarker,
+    m.accentColor
+  );
 
   if (opts.pose === 'ko') {
     ctx.rotate(opts.facing * 1.48);
@@ -119,19 +169,30 @@ export function drawCharacter3DStack(
     ctx.transform(1, 0, -opts.facing * 0.28, 1, 0, 0);
   }
 
-  ctx.scale(sx, sy);
+  if (persp.skewX !== 0 || (rigFrame && rigFrame.skewX !== 0)) {
+    ctx.transform(1, 0, persp.skewX + (rigFrame ? opts.facing * rigFrame.skewX : 0), 1, 0, 0);
+  }
+  if (persp.tiltRad !== 0 || (rigFrame && rigFrame.tiltRad !== 0)) {
+    ctx.rotate(persp.tiltRad + (rigFrame ? opts.facing * rigFrame.tiltRad : 0));
+  }
 
-  const bob =
-    opts.pose === 'walk'
-      ? -Math.abs(Math.sin(opts.time * 14)) * size * 0.11
+  ctx.scale(
+    sx * persp.scaleX * (rigFrame?.scaleX ?? 1),
+    sy * persp.scaleY * (rigFrame?.scaleY ?? 1)
+  );
+
+  const bob = rigFrame
+    ? rigFrame.offsetY * size + persp.offsetY * size
+    : opts.pose === 'walk'
+      ? -Math.abs(Math.sin(opts.time * 14)) * size * 0.11 + persp.offsetY * size
       : opts.pose === 'idle'
-        ? Math.sin(opts.time * 3.8) * size * 0.035
+        ? Math.sin(opts.time * 3.8) * size * 0.035 + persp.offsetY * size
         : opts.pose === 'jump'
-          ? -size * 0.08
+          ? -size * 0.08 + persp.offsetY * size
           : opts.pose === 'fall'
-            ? size * 0.06
-            : 0;
-  ctx.translate(0, bob);
+            ? size * 0.06 + persp.offsetY * size
+            : persp.offsetY * size;
+  ctx.translate((rigFrame?.offsetX ?? 0) * opts.facing * size, bob);
 
   if (
     opts.customChar?.customUploadAvatar &&
@@ -140,7 +201,7 @@ export function drawCharacter3DStack(
   ) {
     ctx.save();
     ctx.scale(opts.facing, 1);
-    drawUploadedPixelCrest(ctx, size * 1.25, opts.customChar, m);
+    drawUploadedPixelCrest(ctx, size * 1.25, opts.customChar, m, rigFrame ?? undefined);
     drawAuraAccessoryLayer(ctx, size, opts.time, m);
     ctx.restore();
     ctx.restore();

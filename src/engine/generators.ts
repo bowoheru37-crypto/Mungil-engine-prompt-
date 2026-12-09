@@ -12,13 +12,17 @@
 import { getStyleSpec } from './artStyles.ts';
 import { parseGamePromptIntentV2 } from './binaryFoundation.ts';
 import { GENRE_TEMPLATES } from './catalogs.ts';
+import { resolveDimensionProfile } from './dimensionEngine.ts';
 import { CURATED_GITHUB_PLUGINS } from './githubConnectors.ts';
 import { buildAnatomicalHumanMeshData } from './humanoid3d.ts';
 import {
   analyzeRgbaToStyledAsset,
+  evaluateImagePoseFrame,
   extrudeImageAnalysisToMesh3D,
   imageAnalysisToCharacterSpec,
   imageAnalysisToSpriteSpec,
+  inferImageSourceFormat,
+  synthesizeImageMovementRig,
 } from './imageToAsset.ts';
 import {
   generateProceduralLevelZeroGc,
@@ -79,13 +83,16 @@ import type {
 
 export {
   analyzeRgbaToStyledAsset,
+  evaluateImagePoseFrame,
   extrudeImageAnalysisToMesh3D,
   generateProceduralLevelZeroGc,
   generateProceduralTerrainZeroGc,
   generateProceduralUiLayoutZeroGc,
   imageAnalysisToCharacterSpec,
   imageAnalysisToSpriteSpec,
+  inferImageSourceFormat,
   measurePipelineBudget,
+  synthesizeImageMovementRig,
   uiLayoutToTouchConfig,
 };
 
@@ -1431,24 +1438,52 @@ export function generateUiScreenAsset(
   modelId: GeneratorModelId = 'mungil-zero-gc'
 ): GeneratedUiScreenAssetSpec {
   const combinedSeed = (seed ^ hashPrompt(`ui:${prompt}:${styleId}:${modelId}`)) >>> 0;
+  const rnd = createPrng(combinedSeed);
   const spec = getStyleSpec(styleId);
-  return {
-    seed: combinedSeed,
-    prompt: prompt.trim() || 'Minimalist Action RPG HUD',
-    title: `${(prompt.trim() || 'Game HUD').slice(0, 24)} UI`,
-    styleId,
-    modelId,
-    themeBg: spec.palette[0],
-    surfaceBg: spec.palette[8],
-    accentColor: spec.palette[6],
-    textColor: spec.palette[9],
-    radiusPx: spec.uiRadius,
-    hudElements: [
+  const layoutIdx = Math.floor(rnd() * 4);
+  const accents = [spec.palette[6], spec.palette[7], spec.palette[4], spec.palette[5]];
+  const accentColor = accents[Math.floor(rnd() * accents.length)] || spec.palette[6];
+  const layoutLabels = ['Tactical Frame', 'Kinetic Arcade', 'Compact Sanctuary', 'Arena Telemetry'];
+
+  const hudLayouts: GeneratedUiScreenAssetSpec['hudElements'][] = [
+    [
       { label: 'Vitality & Energy', kind: 'bar', xPct: 4, yPct: 6 },
       { label: 'Shard Objective', kind: 'counter', xPct: 4, yPct: 18 },
       { label: 'Active Skill', kind: 'slot', xPct: 82, yPct: 78 },
       { label: 'Zone Radar', kind: 'radar', xPct: 82, yPct: 6 },
     ],
+    [
+      { label: 'HP & Combo Gauge', kind: 'bar', xPct: 5, yPct: 82 },
+      { label: 'Relic Progress', kind: 'counter', xPct: 4, yPct: 6 },
+      { label: 'Burst Trigger', kind: 'slot', xPct: 84, yPct: 76 },
+      { label: 'Sector Map', kind: 'radar', xPct: 80, yPct: 8 },
+    ],
+    [
+      { label: 'Guardian Shield', kind: 'bar', xPct: 32, yPct: 5 },
+      { label: 'Gate Keys', kind: 'counter', xPct: 6, yPct: 10 },
+      { label: 'Resonance Skill', kind: 'slot', xPct: 78, yPct: 80 },
+      { label: 'Threat Pulse', kind: 'radar', xPct: 84, yPct: 10 },
+    ],
+    [
+      { label: 'Stamina & Aura', kind: 'bar', xPct: 56, yPct: 6 },
+      { label: 'Stage Shards', kind: 'counter', xPct: 6, yPct: 82 },
+      { label: 'Art Skill', kind: 'slot', xPct: 84, yPct: 74 },
+      { label: 'Realm Compass', kind: 'radar', xPct: 6, yPct: 8 },
+    ],
+  ];
+
+  return {
+    seed: combinedSeed,
+    prompt: prompt.trim() || 'Minimalist Action RPG HUD',
+    title: `${(prompt.trim() || 'Game HUD').slice(0, 18)} · ${layoutLabels[layoutIdx]}`,
+    styleId,
+    modelId,
+    themeBg: spec.palette[0],
+    surfaceBg: spec.palette[8],
+    accentColor,
+    textColor: spec.palette[9],
+    radiusPx: Math.max(2, spec.uiRadius + ((layoutIdx % 3) * 2 - 2)),
+    hudElements: hudLayouts[layoutIdx],
   };
 }
 
@@ -1473,31 +1508,20 @@ export function generateCompleteGameBlueprint(
   const behaviorCfg = getBehaviorConfig(mergedTraits.behaviorStyle);
 
   let matchedGenre = GENRE_TEMPLATES.find((g) => g.id === specV2.genreId) ?? GENRE_TEMPLATES[0];
-  let connectorId: PerspectiveConnectorId = mergedTraits.cameraPerspective;
-  let cameraPreset: Camera3DPresetId = 'follow_3_4';
-  let hybridMode: HybridRender5Mode = 'hybrid_2_5d_billboard';
+  const connectorId: PerspectiveConnectorId = mergedTraits.cameraPerspective;
+  const dimProfile = resolveDimensionProfile(connectorId);
+  let cameraPreset: Camera3DPresetId = dimProfile.cameraPreset;
+  let hybridMode: HybridRender5Mode = dimProfile.hybridMode;
 
   if (connectorId === 'isometric' || connectorId === 'hexagonal') {
-    cameraPreset = 'iso_fixed';
-    hybridMode = 'isometric_painter';
     if (matchedGenre.id === 'platformer') {
       matchedGenre = GENRE_TEMPLATES.find((g) => g.id === 'rpg') ?? matchedGenre;
     }
   } else if (connectorId === 'fake_3d_raycast' || connectorId === 'first_person') {
-    cameraPreset = 'fps_raycast';
-    hybridMode = 'raycast_pseudo3d';
     if (matchedGenre.id === 'platformer') {
       matchedGenre = GENRE_TEMPLATES.find((g) => g.id === 'roguelike') ?? matchedGenre;
     }
-  } else if (connectorId === 'third_person') {
-    cameraPreset = 'follow_3_4';
-    hybridMode = 'mode7_voxel';
-  } else if (connectorId === 'pseudo_3d_zstack') {
-    cameraPreset = 'follow_3_4';
-    hybridMode = 'real_3d_lowpoly';
   } else if (connectorId === 'top_down') {
-    cameraPreset = 'follow_3_4';
-    hybridMode = 'hybrid_2_5d_billboard';
     if (matchedGenre.id === 'platformer') {
       matchedGenre = GENRE_TEMPLATES.find((g) => g.id === 'roguelike') ?? matchedGenre;
     }
@@ -1531,7 +1555,7 @@ export function generateCompleteGameBlueprint(
   const title = specV2.title;
   const meshBudgetChar = 108;
   const propBoxTris = 12;
-  const drawCallsEst = hybridMode === 'real_3d_lowpoly' ? 22 : 16;
+  const drawCallsEst = Math.min(dimProfile.maxDrawCallsEco, hybridMode === 'real_3d_lowpoly' ? 22 : 16);
 
   const scale: GeneratedTrackSpec['scale'] =
     specV2.mood === 'tense' ? 'phrygian' : specV2.mood === 'kinetic' || specV2.mood === 'mystic' ? 'dorian' : 'pentatonic';
@@ -1543,8 +1567,13 @@ export function generateCompleteGameBlueprint(
     title,
     genreId: matchedGenre.id,
     simKind: matchedGenre.simKind,
-    renderMode: hybridMode === 'real_3d_lowpoly' || hybridMode === 'raycast_pseudo3d' ? '3D Ringan' : matchedGenre.renderMode,
-    physicsMode: matchedGenre.physicsMode,
+    renderMode:
+      hybridMode === 'real_3d_lowpoly' || hybridMode === 'raycast_pseudo3d' || dimProfile.renderMode === '3D Ringan'
+        ? '3D Ringan'
+        : dimProfile.renderMode === '2.5D'
+          ? '2.5D'
+          : matchedGenre.renderMode,
+    physicsMode: connectorId === '2d_side_v' && matchedGenre.physicsMode === 'Arcade' ? 'Zero-G' : matchedGenre.physicsMode,
     connectorId,
     cameraPreset,
     hybridMode,

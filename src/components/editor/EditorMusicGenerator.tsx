@@ -8,6 +8,7 @@ import {
   generateSfxSpec,
 } from '../../engine/generators';
 import { LANGUAGE_NAMES } from '../../engine/i18n';
+import { preloadAsset } from '../../engine/assetPreloader';
 import {
   analyzeDecodedAudioPcm,
   inspectAudioBinaryHeader,
@@ -210,26 +211,48 @@ export function EditorMusicGenerator({
       const buf = reader.result as ArrayBuffer;
       const bytes = new Uint8Array(buf);
       let analysis = inspectAudioBinaryHeader(bytes, file.name, role);
-      const decoded = await soundEngine.decodeAudioArrayBuffer(buf.slice(0));
-      if (decoded) {
-        analysis = analyzeDecodedAudioPcm(
-          decoded.getChannelData(0),
-          decoded.sampleRate,
-          file.name,
-          analysis.format,
-          bytes.byteLength,
-          decoded.numberOfChannels,
-          role
-        );
+
+      let cachedNote = '';
+      if (analysis.format === 'ogg' || analysis.format === 'midi') {
+        const preloadRes = await preloadAsset({
+          key: `upload_${file.name}_${bytes.byteLength}`,
+          kind: analysis.format,
+          bytes,
+          mime: file.type || (analysis.format === 'midi' ? 'audio/midi' : 'audio/ogg'),
+        }).catch(() => null);
+        if (preloadRes?.ok && preloadRes.cached) {
+          cachedNote = ` · IDB cached (${preloadRes.crc32Hex.slice(0, 6)})`;
+        }
       }
+
+      let decoded: AudioBuffer | null = null;
+      if (analysis.format !== 'midi') {
+        decoded = await soundEngine.decodeAudioArrayBuffer(buf.slice(0));
+        if (decoded) {
+          analysis = analyzeDecodedAudioPcm(
+            decoded.getChannelData(0),
+            decoded.sampleRate,
+            file.name,
+            analysis.format,
+            bytes.byteLength,
+            decoded.numberOfChannels,
+            role
+          );
+        }
+      } else if (analysis.parsedTrack) {
+        setTrackSpec(analysis.parsedTrack);
+        setScale(analysis.parsedTrack.scale);
+      }
+
       setUploadedAudio({ analysis, buffer: buf, audioBuffer: decoded });
-      if (role === 'bgm' && analysis.estimatedBpm > 0) {
+      if (analysis.estimatedBpm > 0 && (role === 'bgm' || analysis.format === 'midi')) {
         setBpm(Math.max(84, Math.min(176, analysis.estimatedBpm)));
       }
       soundEngine.playSfx('settings_save');
-      setStatusMsg(analysis.note);
+      setStatusMsg(`${analysis.note}${cachedNote}`);
     };
     reader.readAsArrayBuffer(file);
+    e.target.value = '';
   };
 
   const handleSaveToLibrary = () => {
@@ -423,16 +446,16 @@ export function EditorMusicGenerator({
             </div>
           )}
 
-          {/* Custom OGG / MP3 / WAV / FLAC / M4A Importer & Gameplay Binder */}
+          {/* Custom OGG / MIDI / MP3 / WAV / FLAC / M4A Importer & Gameplay Binder */}
           <div className="mt-4 space-y-2.5 rounded-xl border border-(--border) bg-(--surface-2) p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-extrabold text-(--text)">Import Audio (.ogg, .mp3, .wav, .flac, .m4a)</div>
+              <div className="text-xs font-extrabold text-(--text)">Import Audio (.ogg, .mid/.midi, .mp3, .wav, .flac, .m4a)</div>
               <label className="touch-btn inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-(--border) bg-(--surface) px-3 text-[11px] font-bold text-(--accent) hover:border-(--accent)">
                 <Upload className="h-3.5 w-3.5" />
-                <span>Upload Audio</span>
+                <span>Upload Audio / MIDI</span>
                 <input
                   type="file"
-                  accept="audio/*,.ogg,.mp3,.wav,.flac,.m4a"
+                  accept="audio/*,.ogg,.mid,.midi,.mp3,.wav,.flac,.m4a"
                   onChange={handleAudioUpload}
                   className="hidden"
                 />
@@ -452,58 +475,97 @@ export function EditorMusicGenerator({
                   ))}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const audioBuf =
-                        uploadedAudio.audioBuffer ??
-                        (await soundEngine.decodeAudioArrayBuffer(uploadedAudio.buffer.slice(0)));
-                      if (!audioBuf) {
-                        setStatusMsg('Browser could not decode uploaded audio for BGM');
-                        return;
-                      }
-                      soundEngine.setUploadedBgmBuffer(audioBuf, uploadedAudio.analysis.filename);
-                      setStatusMsg(`Bound "${uploadedAudio.analysis.filename}" as live Gameplay BGM`);
-                    }}
-                    className="touch-btn rounded-lg bg-emerald-500 px-3 text-[11px] font-extrabold text-slate-950"
-                  >
-                    Bind as Gameplay BGM
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const audioBuf =
-                        uploadedAudio.audioBuffer ??
-                        (await soundEngine.decodeAudioArrayBuffer(uploadedAudio.buffer.slice(0)));
-                      if (!audioBuf) {
-                        setStatusMsg('SFX decode failed');
-                        return;
-                      }
-                      soundEngine.setUploadedSfxBuffer('attack', audioBuf);
-                      setStatusMsg(`Bound "${uploadedAudio.analysis.filename}" as Attack SFX`);
-                    }}
-                    className="touch-btn rounded-lg border border-(--border) bg-(--surface) px-3 text-[11px] font-bold text-(--text)"
-                  >
-                    Bind as Attack SFX
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const audioBuf =
-                        uploadedAudio.audioBuffer ??
-                        (await soundEngine.decodeAudioArrayBuffer(uploadedAudio.buffer.slice(0)));
-                      if (!audioBuf) {
-                        setStatusMsg('Dub decode failed');
-                        return;
-                      }
-                      soundEngine.setUploadedDubBuffer(audioBuf);
-                      soundEngine.playUploadedDubbing();
-                      setStatusMsg(`Bound & played "${uploadedAudio.analysis.filename}" as Dubbing`);
-                    }}
-                    className="touch-btn rounded-lg border border-(--border) bg-(--surface) px-3 text-[11px] font-bold text-(--text)"
-                  >
-                    Bind as Dubbing
-                  </button>
+                  {uploadedAudio.analysis.format === 'midi' && uploadedAudio.analysis.parsedTrack ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const track = uploadedAudio.analysis.parsedTrack!;
+                          setTrackSpec(track);
+                          if (playingBgm) {
+                            soundEngine.stopTracker();
+                            setPlayingBgm(false);
+                            setStatusMsg(`Stopped MIDI "${uploadedAudio.analysis.filename}"`);
+                          } else {
+                            soundEngine.playCustomTrack(track);
+                            setPlayingBgm(true);
+                            setStatusMsg(`Auditioning MIDI "${uploadedAudio.analysis.filename}" (${track.bpm} BPM)`);
+                          }
+                        }}
+                        className="touch-btn inline-flex items-center gap-1 rounded-lg border border-(--border) bg-(--surface) px-3 text-[11px] font-bold text-(--text)"
+                      >
+                        {playingBgm ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3 fill-current" />}
+                        <span>{playingBgm ? 'Stop MIDI' : 'Audition MIDI'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const track = uploadedAudio.analysis.parsedTrack!;
+                          setTrackSpec(track);
+                          onApplyBgmTrack(track);
+                          setStatusMsg(`Bound MIDI "${uploadedAudio.analysis.filename}" (${track.bpm} BPM) as Gameplay BGM`);
+                        }}
+                        className="touch-btn rounded-lg bg-emerald-500 px-3 text-[11px] font-extrabold text-slate-950"
+                      >
+                        Bind MIDI as Gameplay BGM
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const audioBuf =
+                            uploadedAudio.audioBuffer ??
+                            (await soundEngine.decodeAudioArrayBuffer(uploadedAudio.buffer.slice(0)));
+                          if (!audioBuf) {
+                            setStatusMsg('Browser could not decode uploaded audio for BGM');
+                            return;
+                          }
+                          soundEngine.setUploadedBgmBuffer(audioBuf, uploadedAudio.analysis.filename);
+                          setStatusMsg(`Bound "${uploadedAudio.analysis.filename}" as live Gameplay BGM`);
+                        }}
+                        className="touch-btn rounded-lg bg-emerald-500 px-3 text-[11px] font-extrabold text-slate-950"
+                      >
+                        Bind as Gameplay BGM
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const audioBuf =
+                            uploadedAudio.audioBuffer ??
+                            (await soundEngine.decodeAudioArrayBuffer(uploadedAudio.buffer.slice(0)));
+                          if (!audioBuf) {
+                            setStatusMsg('SFX decode failed');
+                            return;
+                          }
+                          soundEngine.setUploadedSfxBuffer('attack', audioBuf);
+                          setStatusMsg(`Bound "${uploadedAudio.analysis.filename}" as Attack SFX`);
+                        }}
+                        className="touch-btn rounded-lg border border-(--border) bg-(--surface) px-3 text-[11px] font-bold text-(--text)"
+                      >
+                        Bind as Attack SFX
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const audioBuf =
+                            uploadedAudio.audioBuffer ??
+                            (await soundEngine.decodeAudioArrayBuffer(uploadedAudio.buffer.slice(0)));
+                          if (!audioBuf) {
+                            setStatusMsg('Dub decode failed');
+                            return;
+                          }
+                          soundEngine.setUploadedDubBuffer(audioBuf);
+                          soundEngine.playUploadedDubbing();
+                          setStatusMsg(`Bound & played "${uploadedAudio.analysis.filename}" as Dubbing`);
+                        }}
+                        className="touch-btn rounded-lg border border-(--border) bg-(--surface) px-3 text-[11px] font-bold text-(--text)"
+                      >
+                        Bind as Dubbing
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             )}

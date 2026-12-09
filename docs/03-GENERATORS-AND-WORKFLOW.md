@@ -15,13 +15,14 @@ Mungil Engine V7 organizes creation around a streamlined **4-Screen Flow** where
 
 ## 2. The 3 Studio Generators & Parameters/Library Drawer
 
-### A. Generator Image (`EditorImageGenerator.tsx`)
-Produces all **static visual graphics** across 5 modes:
-- **Character:** 2D or 3D-Stack hero sprite + cloak/weapon configuration with live preview & direct apply to player.
-- **Scene:** 3-layer parallax horizon backdrops across 12 Art Styles, camera perspectives, and weather states.
-- **UI:** Complete HUD themes + widget layout presets (`bar`, `counter`, `slot`, `radar`).
-- **3D Mesh:** Articulated low-poly `.OBJ` and binary `.glTF 2.0` models enforcing `<= 60,000` pipeline triangles auto-decimated to Itel A70 limits (`<= 800` Hero / `<= 200` Prop / `12` Box LOD2).
-- **Upload -> 2D/3D AI:** Client-side RGBA decoder with automatic corner background keying, neighbor edge outlines, 2x2 Bayer dithering across all 12 Art Styles, and greedy 3D mesh extrusion.
+### A. Generator Image (`EditorImageGenerator.tsx` & `imageToAsset.ts`)
+Produces and animates all **static & dynamic visual graphics** across 6 modes and all **10 Camera Perspectives**:
+- **Character & 8-Pose Animation:** 2D or 3D-Stack hero sprite (`idle`, `walk`, `jump`, `fall`, `attack`, `dash`, `hurt`, `ko`) with cloak, hair, weapon, and live camera-angle projection.
+- **Game Cover, Game Scene & Game UI:** 3-layer parallax horizon backdrops across 12 Art Styles, promo covers, and complete HUD layouts (`bar`, `counter`, `slot`, `radar`).
+- **3D Low-Poly:** Articulated `.OBJ`, `.STL`, `.PLY`, and binary `.glTF 2.0 / .GLB` models enforcing `<= 60,000` pipeline triangles auto-decimated to Itel A70 limits (`<= 800` Hero / `<= 200` Prop / `12` Box LOD2).
+- **Upload AI (PNG / WebP / SVG Animation Rig):**
+  - Preserves uploaded `.PNG`, `.WebP`, and `.SVG` graphics at 100% original visual quality (`preserveOriginalGraphics` + `originalImageDataUrl`), or optionally quantizes with auto corner BG keying, neighbor edge outlines, and 2x2 Bayer dithering.
+  - Synthesizes deterministic **8-state movement rigs** (`synthesizeImageMovementRig`, evaluated zero-GC via `evaluateImagePoseFrame`) across **6 model types** (`biped_hero`, `chibi_mascot`, `mecha_walker`, `floating_spirit`, `boss_colossus`, `prop_relic`), **6 animation patterns** (`squash_bounce`, `skeletal_swing`, `afterimage_dash`, `hover_float`, `pixel_step`, `sheet_cycle`), and **5 sprite-sheet layouts** (`single_rig`, `strip_h`, `strip_v`, `grid_2x2`, `grid_4x2`), with direct Hero equipping and Anim Rig JSON export.
 
 ### B. Generator Music (`EditorMusicGenerator.tsx`)
 Produces all **game audio assets**:

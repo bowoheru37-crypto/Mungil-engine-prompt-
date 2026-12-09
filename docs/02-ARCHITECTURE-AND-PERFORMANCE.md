@@ -34,15 +34,12 @@ Mungil Engine V7 enforces deterministic mobile-first execution so entry-level An
 
 ---
 
-## 3. `QolbuSpace3D` & Hybrid 2D / 2.5D / Fake-3D Rendering
+## 3. Unified Cross-Dimension Engine (`dimensionEngine.ts`), `QolbuSpace3D` & Hybrid Rendering
 
-- **Coordinate System:** Y-Up Right-Handed LookAt + Perspective projection (`qolbuSpace3d.ts`).
-- **3 Standard Camera Modes:** `iso_fixed` (Mode A), `follow_3_4` (Mode B), and `fps_raycast` (Mode C).
-- **5 Hybrid Modes:** `hybrid_2_5d_billboard`, `real_3d_lowpoly`, `raycast_pseudo3d`, `mode7_voxel`, `isometric_painter`.
-- **Culling, LOD & Precision:**
-  - `35m` distance frustum culling + 1-bit occlusion mask (`evaluateCullAndLod`).
-  - 3-level LOD (`LOD0 <= 800 tris` Hero, `LOD1 <= 200 tris` Prop, `LOD2 = 12 tris` Box).
-  - `> 500m` Floating Origin Rebasing (`evaluateOriginRebase`) eliminates floating-point vertex jitter in large worlds.
+- **Shared Cross-Dimension Core (`src/engine/dimensionEngine.ts`):** Unified layer powering all 6 dimension classes (`2D`, `2.5D`, `Fake 3D`, `Pseudo 3D`, `Lightweight 3D`, `3D`) across all 10 `PerspectiveConnectorId`s (`2d_side_h`, `2d_side_v`, `2_5d_parallax`, `isometric`, `hexagonal`, `top_down`, `stack_3d`, `fake_3d_raycast`, `first_person`, `mode7_chase`):
+  - `resolveDimensionProfile(perspective)`: Single source of truth for projection mode, Y-compression ratio, ground marker shape (`none`, `diamond`, `hex`, `ring`, `thruster`), occlusion sort axis, and Itel A70 triangle/draw-call budgets (`<= 800` hero tris, `<= 200` prop tris, `<= 35` draw calls).
+  - `projectPoseForCameraPerspective()` & `computeThreeCameraPose()`: Shared Zero-GC in-place pose transforms consumed identically by 2D Canvas (`artStyles.ts`), `drawCharacter3DStack` (`pseudo3d.ts`), and `OpenWorldViewport` Three.js WebGL (`GameShell.tsx`).
+- **Coordinate System (`qolbuSpace3d.ts`):** Y-Up Right-Handed LookAt + Perspective projection, `35m` distance frustum culling (`evaluateCullAndLod`), 3-level LOD (`LOD0..LOD2`), and `> 500m` Floating Origin Rebasing (`evaluateOriginRebase`).
 - **Pseudo-3D Backends (`pseudo3d.ts`):** Cleanroom DDA column raycaster, Mode-7 affine ground horizon, VoxelSpace terrain, and 5-slice volumetric 3D-Stack avatars.
 
 ---

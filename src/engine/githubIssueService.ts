@@ -227,7 +227,7 @@ export class GitHubIssueService {
         const resp = await fetch('/api/github/issues', {
           method: 'POST',
           credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'MungilEngineV7' },
           body: JSON.stringify({ repo: resolvedRepo, state }),
         });
         if (resp.ok) {

@@ -54,6 +54,8 @@ interface LandingPageProps {
   latestSave?: SaveSlotSummary | null;
   onContinueSaved?: () => void;
   onGenerateGame: () => void;
+  autoDiversify?: boolean;
+  setAutoDiversify?: (v: boolean) => void;
   onStartPlay: () => void;
   onOpenEditor: (tab?: EditorGeneratorTab) => void;
   userLibrary: PublishedGameEntry[];
@@ -123,6 +125,8 @@ export function LandingPage({
   latestSave,
   onContinueSaved,
   onGenerateGame,
+  autoDiversify = true,
+  setAutoDiversify,
   onStartPlay,
   onOpenEditor,
   userLibrary,
@@ -193,7 +197,10 @@ export function LandingPage({
     try {
       const resp = await fetch('/api/providers/complete', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'MungilEngineV7',
+        },
         body: JSON.stringify({
           provider: activeProvider,
           prompt: promptText,
@@ -295,26 +302,95 @@ export function LandingPage({
       const tSec = now * 0.001;
       const p = style.palette;
 
-      if (traits.cameraPerspective === 'fake_3d_raycast' || traits.artStyleId === 'raycast') {
+      const persp = traits.cameraPerspective;
+      if (persp === 'fake_3d_raycast' || persp === 'first_person' || traits.artStyleId === 'raycast') {
         renderRaycastCorridor(ctx, w, h, tSec * 36, style);
+        if (persp === 'first_person') {
+          ctx.strokeStyle = p[6];
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(w * 0.5, h * 0.48, 12, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else if (persp === 'top_down' || persp === 'isometric' || persp === 'hexagonal') {
+        const bg = ctx.createLinearGradient(0, 0, 0, h);
+        bg.addColorStop(0, p[0]);
+        bg.addColorStop(1, p[1]);
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+        ctx.lineWidth = 1;
+        if (persp === 'isometric') {
+          for (let gx = -120; gx < w + 120; gx += 48) {
+            ctx.beginPath();
+            ctx.moveTo(gx, 36);
+            ctx.lineTo(gx + 160, h - 24);
+            ctx.moveTo(gx + 160, 36);
+            ctx.lineTo(gx, h - 24);
+            ctx.stroke();
+          }
+        } else if (persp === 'hexagonal') {
+          const r = 24;
+          for (let row = 1; row < 7; row++) {
+            for (let col = 1; col < 10; col++) {
+              const hx = col * 48 + (row % 2) * 24;
+              const hy = row * 38;
+              ctx.beginPath();
+              for (let k = 0; k < 6; k++) {
+                const a = (k * Math.PI) / 3;
+                const px = hx + Math.cos(a) * r;
+                const py = hy + Math.sin(a) * r * 0.72;
+                if (k === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+              }
+              ctx.closePath();
+              ctx.stroke();
+            }
+          }
+        } else {
+          for (let x = 0; x < w; x += 44) {
+            ctx.beginPath();
+            ctx.moveTo(x, 0);
+            ctx.lineTo(x, h);
+            ctx.stroke();
+          }
+          for (let y = 0; y < h; y += 44) {
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(w, y);
+            ctx.stroke();
+          }
+        }
       } else {
         const sky = ctx.createLinearGradient(0, 0, 0, h);
         sky.addColorStop(0, p[0]);
         sky.addColorStop(1, p[1]);
         ctx.fillStyle = sky;
         ctx.fillRect(0, 0, w, h);
-        renderMode7Horizon(ctx, w, h - 78, h - 42, tSec * 48, style, 1);
+        if (persp === '2d_side_v') {
+          ctx.fillStyle = 'rgba(255,255,255,0.12)';
+          for (let i = 0; i < 4; i++) {
+            const cy = ((i * 75 + tSec * 28) % (h - 50));
+            ctx.fillRect(48 + i * 95, cy, 74, 12);
+          }
+        } else if (persp !== '2d_side_h') {
+          renderMode7Horizon(ctx, w, h - 78, h - 42, tSec * 48, style, 1);
+        }
       }
 
-      drawGroundTile(ctx, 0, h - 44, w, 44, style, 1);
+      if (persp !== 'top_down' && persp !== 'isometric' && persp !== 'hexagonal') {
+        drawGroundTile(ctx, 0, h - 44, w, 44, style, 1);
+      }
       drawTreeAsset(ctx, 76, h - 44, 0.85, style);
       drawGateAsset(ctx, w - 84, h - 114, 42, 70, true, style, tSec);
 
-      drawBowoCharacter(ctx, w * 0.36, h - 68, 32, style, {
+      drawBowoCharacter(ctx, w * 0.36, persp === 'top_down' || persp === 'isometric' || persp === 'hexagonal' ? h * 0.56 : h - 68, 32, style, {
         pose: DEMO_POSES[poseIdx % DEMO_POSES.length],
         facing: 1,
         time: tSec,
-        rig3d: preview3D || traits.cameraPerspective === 'pseudo_3d_zstack',
+        perspective: persp,
+        rig3d: preview3D || persp === 'pseudo_3d_zstack',
         yaw: preview3D ? Math.sin(tSec * 1.35) * 0.5 : 0.25,
         overrides: styleOverrides,
         customChar: livePreviewChar,
@@ -553,17 +629,36 @@ export function LandingPage({
 
             {/* 7-Trait Parameter Matrix */}
             <div className="rounded-2xl border border-(--border) bg-(--surface) p-4">
-              <div className="mb-3 flex items-center justify-between">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-xs font-extrabold uppercase tracking-wider text-(--muted)">
                   Generation Traits
                 </h2>
-                <button
-                  type="button"
-                  onClick={() => onOpenEditor('image')}
-                  className="text-xs font-bold text-(--accent) hover:underline"
-                >
-                  Customize in Editor
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {setAutoDiversify && (
+                    <button
+                      type="button"
+                      aria-pressed={autoDiversify}
+                      onClick={() => {
+                        soundEngine.playSfx('ui_toggle');
+                        setAutoDiversify(!autoDiversify);
+                      }}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
+                        autoDiversify
+                          ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-400'
+                          : 'border-(--border) bg-(--surface-2) text-(--muted)'
+                      }`}
+                    >
+                      {autoDiversify ? 'Auto-Vary Style & Camera: ON' : 'Lock Traits: MANUAL'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenEditor('image')}
+                    className="text-xs font-bold text-(--accent) hover:underline"
+                  >
+                    Customize in Editor
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -763,7 +858,7 @@ export function LandingPage({
             <div className="mb-2.5 flex items-center justify-between">
               <span className="text-xs font-extrabold text-(--text)">Live Trait Preview</span>
               <span className="font-mono-num text-[11px] text-(--muted)">
-                {preview3D ? '3D-Stack' : '2D'} · {traits.artStyleId}
+                {preview3D ? '3D-Stack' : '2D'} · {traits.artStyleId} · {traits.cameraPerspective}
               </span>
             </div>
 

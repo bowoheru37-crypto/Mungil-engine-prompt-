@@ -11,6 +11,7 @@ import {
   getStyleSpec,
 } from '../engine/artStyles';
 import { assetManager } from '../engine/assetManager';
+import { preloadLevelAssets } from '../engine/assetPreloader';
 import { soundEngine } from '../engine/audio';
 import { isCircleInViewport, isPointInViewport, isRectInViewport, type ViewportBounds } from '../engine/culling';
 import { updateDynamicResolution } from '../engine/deviceProfiler';
@@ -36,9 +37,11 @@ import { LANGUAGE_NAMES, t } from '../engine/i18n';
 import {
   beginFadeInTransition,
   beginLevelTransition,
+  completeLevelTransitionLoading,
   createLevelTransitionState,
   createLevelTransitionStepResult,
   resetLevelTransition,
+  setLevelTransitionLoadProgress,
   stepLevelTransition,
   type LevelTransitionPhase,
 } from '../engine/levelTransition';
@@ -245,6 +248,11 @@ export function GameShell({
   const energyBarRef = useRef<HTMLDivElement | null>(null);
   const bossBarRef = useRef<HTMLDivElement | null>(null);
   const transitionOverlayRef = useRef<HTMLDivElement | null>(null);
+  const transitionLoadingBoxRef = useRef<HTMLDivElement | null>(null);
+  const transitionProgressBarRef = useRef<HTMLDivElement | null>(null);
+  const transitionStatusTextRef = useRef<HTMLSpanElement | null>(null);
+  const transitionPercentTextRef = useRef<HTMLSpanElement | null>(null);
+  const preloadTokenRef = useRef(0);
   const levelTransitionRef = useRef(createLevelTransitionState());
   const transitionStepOutRef = useRef(createLevelTransitionStepResult());
   const committedWorldLevelRef = useRef<1 | 2 | 3>(worldRefExternal.current?.level ?? activeLevel);
@@ -367,15 +375,60 @@ export function GameShell({
   }, []);
 
   const syncTransitionOverlayDom = useCallback(
-    (opacity: number, phase: LevelTransitionPhase, targetLevel: 1 | 2 | 3) => {
+    (
+      opacity: number,
+      phase: LevelTransitionPhase,
+      targetLevel: 1 | 2 | 3,
+      loadProgress = 0,
+      loadLabel = ''
+    ) => {
       const el = transitionOverlayRef.current;
       if (!el) return;
       el.style.opacity = opacity <= 0.001 ? '0' : opacity >= 0.999 ? '1' : opacity.toFixed(3);
       el.dataset.phase = phase;
       el.dataset.targetLevel = String(targetLevel);
+      const pct = Math.max(0, Math.min(100, Math.round(loadProgress * 100)));
+      el.dataset.progress = String(pct);
+
+      const box = transitionLoadingBoxRef.current;
+      if (box) {
+        const showLoadingUi = phase === 'loading' || phase === 'hold_black';
+        box.style.opacity = showLoadingUi ? '1' : '0';
+        box.style.visibility = showLoadingUi ? 'visible' : 'hidden';
+      }
+      if (transitionProgressBarRef.current) {
+        transitionProgressBarRef.current.style.width = `${pct}%`;
+      }
+      if (transitionPercentTextRef.current) {
+        transitionPercentTextRef.current.textContent = `${pct}%`;
+      }
+      if (transitionStatusTextRef.current) {
+        transitionStatusTextRef.current.textContent = loadLabel || `Initializing Level ${targetLevel}...`;
+      }
     },
     []
   );
+
+  const startTransitionPreload = useCallback((targetLevel: 1 | 2 | 3) => {
+    const token = ++preloadTokenRef.current;
+    const state = levelTransitionRef.current;
+    setLevelTransitionLoadProgress(state, 0.1, `Initializing Level ${targetLevel}...`);
+    void preloadLevelAssets(targetLevel, {
+      styleId: configRef.current.styleId,
+      onProgress: (progress01, label) => {
+        if (preloadTokenRef.current !== token) return;
+        setLevelTransitionLoadProgress(levelTransitionRef.current, progress01, label);
+      },
+    })
+      .then(() => {
+        if (preloadTokenRef.current !== token) return;
+        completeLevelTransitionLoading(levelTransitionRef.current, `Level ${targetLevel} Ready`);
+      })
+      .catch(() => {
+        if (preloadTokenRef.current !== token) return;
+        completeLevelTransitionLoading(levelTransitionRef.current, `Level ${targetLevel} Ready`);
+      });
+  }, []);
 
   const initOrResetLevel = useCallback(
     (level: 1 | 2 | 3, preserveCarry = false) => {
@@ -477,8 +530,8 @@ export function GameShell({
         beginFadeInTransition(trans, prevLvl, w.level);
         syncTransitionOverlayDom(1, 'fading_in', w.level);
       } else if (activeLevel !== w.level && trans.phase === 'idle') {
-        if (beginLevelTransition(trans, w.level, activeLevel, false)) {
-          syncTransitionOverlayDom(0, 'fading_out', activeLevel);
+        if (beginLevelTransition(trans, w.level, activeLevel, false, true)) {
+          syncTransitionOverlayDom(0, 'fading_out', activeLevel, 0, `Initializing Level ${activeLevel}...`);
         }
       }
     }
@@ -697,7 +750,16 @@ export function GameShell({
         if (transState.phase !== 'idle') {
           const transStep = stepLevelTransition(transState, frameMs / 1000, transitionStepOutRef.current);
           blocksSimForTransition = transStep.blocksSimulation;
-          syncTransitionOverlayDom(transStep.opacity, transStep.phase, transStep.targetLevel);
+          if (transStep.shouldStartPreload) {
+            startTransitionPreload(transStep.targetLevel);
+          }
+          syncTransitionOverlayDom(
+            transStep.opacity,
+            transStep.phase,
+            transStep.targetLevel,
+            transStep.loadProgress,
+            transStep.loadLabel
+          );
           if (transStep.shouldCommitLevelSwap) {
             initOrResetLevel(transStep.targetLevel, transStep.preserveCarry);
             world = worldRefExternal.current;
@@ -813,13 +875,13 @@ export function GameShell({
               }
             } else if (ev.type === 'level_clear') {
               const nextLvl = Math.min(3, world.level + 1) as 1 | 2 | 3;
-              if (beginLevelTransition(levelTransitionRef.current, world.level, nextLvl, true)) {
+              if (beginLevelTransition(levelTransitionRef.current, world.level, nextLvl, true, true)) {
                 soundEngine.playSfx('gate');
                 soundEngine.playSfx('level_clear');
                 callbacksRef.current.onRecordAnalytics({ killsDelta: 0, parriesDelta: 0, clearedDelta: 1, fps: Math.round(1000 / emaFrameMs) });
                 pendingActionsRef.current = { jump: false, jumpHeld: false, attack: false, dash: false, burst: false };
                 accumulator = 0;
-                syncTransitionOverlayDom(0, 'fading_out', nextLvl);
+                syncTransitionOverlayDom(0, 'fading_out', nextLvl, 0, `Initializing Level ${nextLvl}...`);
               }
               break;
             } else if (ev.type === 'victory') {
@@ -939,9 +1001,10 @@ export function GameShell({
     rafId = window.requestAnimationFrame(frame);
     return () => {
       window.cancelAnimationFrame(rafId);
+      preloadTokenRef.current += 1;
       resetLevelTransition(levelTransitionRef.current);
     };
-  }, [initOrResetLevel, syncTransitionOverlayDom, worldRefExternal]);
+  }, [initOrResetLevel, startTransitionPreload, syncTransitionOverlayDom, worldRefExternal]);
 
   const handleJoystickPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -1013,6 +1076,7 @@ export function GameShell({
             customPalettes={customPalettes}
             styleOverrides={styleOverrides}
             cameraPreset={cameraPreset}
+            perspectiveConnector={perspectiveConnector}
             weather={weather}
             deviceProfile={deviceProfile}
             customCharacter={customCharacter}
@@ -1025,15 +1089,44 @@ export function GameShell({
         </div>
       )}
 
-      {/* LEVEL TRANSITION CURTAIN (Fade-to-Black between levels, masks Canvas/WebGL/Atlas loading jitters) */}
+      {/* LEVEL TRANSITION CURTAIN (Fade-to-Black + IndexedDB Preload Progress between levels) */}
       <div
         ref={transitionOverlayRef}
         data-testid="level-transition-overlay"
         data-phase="idle"
         data-target-level={activeLevel}
+        data-progress="0"
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 z-[25] bg-black opacity-0 will-change-[opacity]"
-      />
+        className="pointer-events-none absolute inset-0 z-[25] flex items-center justify-center bg-black opacity-0 will-change-[opacity]"
+      >
+        <div
+          ref={transitionLoadingBoxRef}
+          data-testid="level-transition-loading"
+          style={{ opacity: 0, visibility: 'hidden' }}
+          className="flex w-64 flex-col items-center gap-2.5 rounded-xl border border-white/15 bg-slate-950 px-5 py-4 text-center text-white"
+        >
+          <div className="flex items-center gap-2.5">
+            <svg className="h-4 w-4 animate-spin text-emerald-400" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
+              <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+            </svg>
+            <span ref={transitionStatusTextRef} data-testid="level-transition-label" className="text-xs font-bold tracking-wide text-slate-100">
+              Initializing Level {activeLevel}...
+            </span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div
+              ref={transitionProgressBarRef}
+              data-testid="level-transition-progress"
+              style={{ width: '0%' }}
+              className="h-full rounded-full bg-emerald-400 transition-[width] duration-75"
+            />
+          </div>
+          <span ref={transitionPercentTextRef} data-testid="level-transition-pct" className="font-mono-num text-[11px] font-semibold text-emerald-300">
+            0%
+          </span>
+        </div>
+      </div>
 
       {/* TITLE SCREEN OVERLAY */}
       {shellState === 'title' && (
@@ -2655,6 +2748,7 @@ function renderGameScene(
     squashY: pl.squashY,
     flash: pl.flash,
     comboStep: pl.comboCount,
+    perspective: opts.perspectiveConnector,
     rig3d:
       opts.customCharacter?.dimension === '2D'
         ? false

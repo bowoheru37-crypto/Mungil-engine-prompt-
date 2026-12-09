@@ -9,7 +9,7 @@ import {
   BoundedNonceStore,
   BoundedSessionStore,
   buildAllowedOrigins,
-  isStrictOriginAllowed,
+  isRequestOriginAllowedOrCsrf,
   isValidRepoSlug,
   normalizeOrigin,
   safeInlineScriptJson,
@@ -189,7 +189,6 @@ Respond ONLY with JSON keys: uniqueTitle, directorPersona, storyPlot, funLoopTwi
           body: JSON.stringify(spec.body),
           signal: controller.signal,
         });
-        clearTimeout(timer);
         if (!resp.ok) {
           warnings.push(`OpenRouter HTTP ${resp.status}`);
           continue;
@@ -210,8 +209,9 @@ Respond ONLY with JSON keys: uniqueTitle, directorPersona, storyPlot, funLoopTwi
           warnings,
         };
       } catch (err) {
-        clearTimeout(timer);
         warnings.push(`OpenRouter fallback: ${err instanceof Error ? err.message : 'failed'}`);
+      } finally {
+        clearTimeout(timer);
       }
     }
 
@@ -239,7 +239,6 @@ Respond ONLY with JSON keys: uniqueTitle, directorPersona, storyPlot, funLoopTwi
           body: JSON.stringify(spec.body),
           signal: controller.signal,
         });
-        clearTimeout(timer);
         if (!resp.ok) {
           warnings.push(`Meta AI HTTP ${resp.status}`);
           continue;
@@ -260,8 +259,9 @@ Respond ONLY with JSON keys: uniqueTitle, directorPersona, storyPlot, funLoopTwi
           warnings,
         };
       } catch (err) {
-        clearTimeout(timer);
         warnings.push(`Meta AI fallback: ${err instanceof Error ? err.message : 'failed'}`);
+      } finally {
+        clearTimeout(timer);
       }
     }
 
@@ -375,10 +375,10 @@ function getActiveGitHubSession(req: Request): GitHubServerSession | null {
   return githubSessions.get(sid);
 }
 
-function checkRequestOriginOrCsrf(req: Request): boolean {
-  const reqHeader = req.headers['x-requested-with'];
-  if (typeof reqHeader === 'string' && reqHeader.length > 0) return true;
+function checkRequestOriginOrCsrf(req: Request, requireExplicitForCookies = false): boolean {
   const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  const refererHeader = typeof req.headers.referer === 'string' ? req.headers.referer : undefined;
+  const reqHeader = typeof req.headers['x-requested-with'] === 'string' ? req.headers['x-requested-with'] : undefined;
   const allowed = buildAllowedOrigins({
     appUrl: process.env.APP_URL,
     forwardedProto: req.headers['x-forwarded-proto'] as string | undefined,
@@ -387,15 +387,29 @@ function checkRequestOriginOrCsrf(req: Request): boolean {
     protocol: req.protocol,
     port: PORT,
   });
-  return isStrictOriginAllowed(originHeader, allowed);
+  return isRequestOriginAllowedOrCsrf({
+    originHeader,
+    refererHeader,
+    requestedWithHeader: reqHeader,
+    allowedOrigins: allowed,
+    requireExplicitForCookies,
+  });
 }
 
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
 
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
     const ip = req.ip || req.socket.remoteAddress || 'local';
     const isHeavy =
       req.path.startsWith('/ai/') ||
@@ -407,6 +421,13 @@ async function startServer(): Promise<void> {
       res.setHeader('Retry-After', String(Math.ceil(verdict.resetMs / 1000)));
       res.status(429).json({ ok: false, error: 'Too many API requests; please wait briefly.' });
       return;
+    }
+    if (req.method === 'POST') {
+      const requiresStrictCookies = req.path === '/auth/github/logout' || req.path === '/github/push';
+      if (!checkRequestOriginOrCsrf(req, requiresStrictCookies)) {
+        res.status(403).json({ ok: false, error: 'Forbidden cross-origin request or missing anti-CSRF header.' });
+        return;
+      }
     }
     next();
   });
@@ -824,7 +845,6 @@ Return speedMulDelta (-0.3 to 0.5), gravityMulDelta (-0.5 to 0.5), moduleTitle, 
         headers,
         signal: controller.signal,
       });
-      clearTimeout(timer);
 
       if (!ghResp.ok) {
         res.status(ghResp.status).json({
@@ -890,9 +910,10 @@ Return speedMulDelta (-0.3 to 0.5), gravityMulDelta (-0.5 to 0.5), moduleTitle, 
         notes: baseNotes,
       });
     } catch (err) {
-      clearTimeout(timer);
       const msg = err instanceof Error ? err.message : 'GitHub inspect failed';
       res.status(502).json({ ok: false, fallbackAvailable: true, error: msg });
+    } finally {
+      clearTimeout(timer);
     }
   });
 
@@ -925,7 +946,6 @@ Return speedMulDelta (-0.3 to 0.5), gravityMulDelta (-0.5 to 0.5), moduleTitle, 
         headers,
         signal: controller.signal,
       });
-      clearTimeout(timer);
 
       if (!ghResp.ok) {
         res.status(ghResp.status).json({
@@ -957,9 +977,10 @@ Return speedMulDelta (-0.3 to 0.5), gravityMulDelta (-0.5 to 0.5), moduleTitle, 
         entries,
       });
     } catch (err) {
-      clearTimeout(timer);
       const msg = err instanceof Error ? err.message : 'GitHub contents request failed';
       res.status(502).json({ ok: false, authenticated: Boolean(session), error: msg });
+    } finally {
+      clearTimeout(timer);
     }
   });
 
@@ -989,7 +1010,6 @@ Return speedMulDelta (-0.3 to 0.5), gravityMulDelta (-0.5 to 0.5), moduleTitle, 
         headers,
         signal: controller.signal,
       });
-      clearTimeout(timer);
 
       if (!ghResp.ok) {
         res.status(ghResp.status).json({ ok: false, error: `GitHub Raw API HTTP ${ghResp.status}` });
@@ -1005,9 +1025,10 @@ Return speedMulDelta (-0.3 to 0.5), gravityMulDelta (-0.5 to 0.5), moduleTitle, 
         content: rawText.slice(0, maxLen),
       });
     } catch (err) {
-      clearTimeout(timer);
       const msg = err instanceof Error ? err.message : 'GitHub raw file fetch failed';
       res.status(502).json({ ok: false, error: msg });
+    } finally {
+      clearTimeout(timer);
     }
   });
 
@@ -1039,7 +1060,6 @@ Return speedMulDelta (-0.3 to 0.5), gravityMulDelta (-0.5 to 0.5), moduleTitle, 
           signal: controller.signal,
         }
       );
-      clearTimeout(timer);
 
       if (!ghResp.ok) {
         res.status(ghResp.status).json({
@@ -1109,14 +1129,15 @@ Return speedMulDelta (-0.3 to 0.5), gravityMulDelta (-0.5 to 0.5), moduleTitle, 
         issues,
       });
     } catch (err) {
-      clearTimeout(timer);
       const msg = err instanceof Error ? err.message : 'GitHub issues request failed';
       res.status(502).json({ ok: false, authenticated: Boolean(session), error: msg });
+    } finally {
+      clearTimeout(timer);
     }
   });
 
   app.post('/api/github/push', async (req: Request, res: Response) => {
-    if (!checkRequestOriginOrCsrf(req)) {
+    if (!checkRequestOriginOrCsrf(req, true)) {
       res.status(403).json({
         ok: false,
         repo: '',
@@ -1237,7 +1258,6 @@ Return speedMulDelta (-0.3 to 0.5), gravityMulDelta (-0.5 to 0.5), moduleTitle, 
           }),
           signal: controller.signal,
         });
-        clearTimeout(timer);
 
         if (!putResp.ok) {
           const errJson = (await putResp.json().catch(() => ({}))) as { message?: string };
@@ -1262,12 +1282,13 @@ Return speedMulDelta (-0.3 to 0.5), gravityMulDelta (-0.5 to 0.5), moduleTitle, 
           htmlUrl: safeHtmlUrl,
         });
       } catch (err) {
-        clearTimeout(timer);
         results.push({
           path: file.path,
           status: 'failed',
           error: err instanceof Error ? err.message : 'GitHub Contents PUT failed',
         });
+      } finally {
+        clearTimeout(timer);
       }
     }
 
